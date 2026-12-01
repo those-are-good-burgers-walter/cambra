@@ -3758,7 +3758,7 @@ fn assign_stmt<'src>(
                             .flatten()
                             .filter_map(|n| n.node.clone()),
                     ),
-                    AssignTarget::Subscript { .. } | AssignTarget::Qualified(_) => {}
+                    AssignTarget::Projected(_) | AssignTarget::Qualified(_) => {}
                 }
             }
             let mut binds = Vec::new();
@@ -3920,15 +3920,12 @@ fn expr_to_assign_target(spanned: Spanned<Expr>) -> Result<Spanned<AssignTarget>
             }
             AssignTarget::Tuple(out)
         }
-        // `m[k]` in target position. The proven form is refused here rather than at
-        // lowering: `m[k]! := v` asks for a proof that `k` is present before the
-        // write, and a write establishes presence rather than reading it, so there
-        // is nothing for the `!` to mean.
-        Expr::Subscript {
-            target,
-            index,
-            checked: true,
-        } => AssignTarget::Subscript { target, index },
+        // A path from a place. Either form of every index parses; whether an index takes `!`
+        // depends on the statement (`:=` or a compound write), so lowering and the interpreter
+        // check it with `ast::check_write_spelling`.
+        node @ (Expr::Attribute { .. } | Expr::Subscript { .. }) => {
+            AssignTarget::Projected(Box::new(Spanned::new(span, node)))
+        }
         Expr::Qualified(q) => AssignTarget::Qualified(q),
         // `Price::new(r)`: a call of a name qualified by a type, whose arguments are the
         // binders a constructor pattern takes.
@@ -5345,11 +5342,14 @@ mod tests {
         let m = parse_m("m[k] := 1\n");
         match &m.body[0].node {
             Stmt::MutAssign { target, .. } => match &target.node {
-                AssignTarget::Subscript { target, index } => {
+                AssignTarget::Projected(path) => {
+                    let Expr::Subscript { target, index, .. } = &path.node else {
+                        panic!("expected a subscript path");
+                    };
                     assert!(matches!(&target.node, Expr::Name(n) if n == "m"));
                     assert!(matches!(&index.node, Expr::Name(n) if n == "k"));
                 }
-                other => panic!("expected Subscript target, got {other:?}"),
+                other => panic!("expected projected target, got {other:?}"),
             },
             other => panic!("expected MutAssign, got {other:?}"),
         }
