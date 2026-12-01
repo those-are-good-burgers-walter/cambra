@@ -2441,7 +2441,7 @@ impl CommitOperator {
 
     /// Create a commit operator whose scalar keys' tick-0 values are produced by
     /// `seed_ops`, one stream per key. This is the op-conversion path for
-    /// `Mut(V, Txn)` keys; a literal init is a constant, and a collection key
+    /// cell keys; a literal init is a constant, and a collection key
     /// contributes no entry (its log starts empty). ([`Self::new`] is the
     /// concrete-map constructor used by engine-level tests.)
     pub fn with_seed_ops(
@@ -4362,7 +4362,7 @@ impl TileProducer for StoreValueStreamProducer {
 }
 
 /// The **terminal read** of a store key: `key`'s value where the store closes it — where
-/// a transactional variable's own writers finish, or where an induction loop ends — or
+/// a root cell's own writers finish, or where an induction loop ends — or
 /// the store's seed if nothing wrote it.
 ///
 /// A Txn read samples the key's carried value; this one's position is where the key
@@ -10513,7 +10513,7 @@ mod tests {
     fn live_producer_conflict() {
         let tile = DispatchedStore::new(indoc::indoc! {r#"
             out = test_sink()
-            pool: Mut(Int, Txn) := 100
+            pool: Cell(Int) := 100
             for cost in [70]:
                 with begin():
                     if pool >= cost:
@@ -10541,8 +10541,8 @@ mod tests {
     fn a_blind_write_serializes_with_concurrent_increments() {
         let mut store = DispatchedStore::new(indoc::indoc! {r#"
             out = test_sink()
-            x: Mut(Int, Txn) := 0
-            item: Mut(Int, Txn) := 0
+            x: Cell(Int) := 0
+            item: Cell(Int) := 0
             for r in [-1, -2, -3, -4, -5]:
                 with begin():
                     x := 0
@@ -10647,7 +10647,7 @@ mod tests {
     fn live_producer_sequential() {
         let tile = DispatchedStore::new(indoc::indoc! {r#"
             out = test_sink()
-            pool: Mut(Int, Txn) := 100
+            pool: Cell(Int) := 100
             for value in [30, 20]:
                 with begin():
                     pool := value
@@ -10680,7 +10680,7 @@ mod tests {
     fn single_writer_cycle() {
         let latest = DispatchedStore::new(indoc::indoc! {r#"
             out = test_sink()
-            n: Mut(Int, Txn) := 0
+            n: Cell(Int) := 0
             for i in [1, 2, 3]:
                 with begin():
                     n := n + 1
@@ -10701,7 +10701,7 @@ mod tests {
     fn a_pull_after_an_attempt_begins_answers_what_the_begin_published() {
         let mut store = DispatchedStore::new(indoc::indoc! {r#"
             out = test_sink()
-            n: Mut(Int, Txn) := 0
+            n: Cell(Int) := 0
             for i in [1, 2, 3]:
                 with begin():
                     n := n + 1
@@ -10750,7 +10750,7 @@ mod tests {
     fn finished_counter() -> (DispatchedStore, Box<dyn TileProducer>, TileGuard) {
         let mut store = DispatchedStore::new(indoc::indoc! {r#"
             out = test_sink()
-            n: Mut(Int, Txn) := 0
+            n: Cell(Int) := 0
             for i in [1, 2, 3]:
                 with begin():
                     n := n + 1
@@ -10910,7 +10910,7 @@ mod tests {
         "};
         let source = indoc::formatdoc! {"
             out = test_sink()
-            pool: Mut(Int, Txn) := 100
+            pool: Cell(Int) := 100
             {writers}out << await_final(pool)
         ", writers = writer.repeat(6)};
         let source = source.as_str();
@@ -11258,7 +11258,7 @@ mod tests {
     "#})]
     #[case(indoc::indoc! {r#"
         out = test_sink()
-        acc: Mut(Int, Txn) := 0
+        acc: Cell(Int) := 0
         for i in [1, 2, 3]:
             with begin():
                 acc += i
@@ -11292,7 +11292,7 @@ mod tests {
     fn token_pool_two_writers() {
         let latest = DispatchedStore::new(indoc::indoc! {r#"
             out = test_sink()
-            pool: Mut(Int, Txn) := 100
+            pool: Cell(Int) := 100
             for cost in [70]:
                 with begin():
                     if pool >= cost:
@@ -11357,7 +11357,7 @@ mod tests {
     fn token_pool_multi_request() {
         let latest = DispatchedStore::new(indoc::indoc! {r#"
             out = test_sink()
-            pool: Mut(Int, Txn) := 100
+            pool: Cell(Int) := 100
             for cost in [70, 40]:
                 with begin():
                     if pool >= cost:
@@ -11485,7 +11485,7 @@ mod tests {
         let mut fixture = DispatchedStore::with(
             indoc::indoc! {r#"
             out = test_sink()
-            n: Mut(Int, Txn) := 0
+            n: Cell(Int) := 0
             for x in source1():
                 with begin():
                     n := n + 1
@@ -11552,7 +11552,7 @@ mod tests {
         for (key, value) in &accounts {
             let name = store_key_name(key).expect("a named account");
             source.push_str(&indoc::formatdoc! {r#"
-                {name}: Mut(Int, Txn) := {value}
+                {name}: Cell(Int) := {value}
             "#});
         }
         for (writer, transfers) in [a, b].into_iter().enumerate() {
