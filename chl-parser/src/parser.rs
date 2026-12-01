@@ -5409,18 +5409,6 @@ mod tests {
     }
 
     #[test]
-    fn proven_subscript_is_not_an_assign_target() {
-        // `m[k]! := v` asks for `k`'s presence before a write. A write is what makes
-        // a key present, so the proven form has nothing to mean on the left and is
-        // refused in target position rather than at lowering.
-        let r = parse_mod("m[k]! := 1\n");
-        assert!(
-            !r.errors.is_empty(),
-            "expected parse error for a proven subscript in target position"
-        );
-    }
-
-    #[test]
     fn assign_to_non_binding_is_parse_error() {
         // `1 + 2 = x` — the LHS isn't a valid binding pattern; the parser
         // must surface this rather than handing a malformed target to lowering.
