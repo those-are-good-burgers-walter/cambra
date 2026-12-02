@@ -764,7 +764,12 @@ impl FreshenCache {
     /// for it ([`Self::instance_renames`]).
     fn renamed_capability(&mut self, item: &Capability) -> Capability {
         let names: Vec<crate::ccl::Name> = match item {
-            Capability::Requires(r) => r.footprint().map(|f| f.root.clone()).into_iter().collect(),
+            Capability::Requires(r) => r
+                .footprint()
+                .and_then(|f| f.binding())
+                .cloned()
+                .into_iter()
+                .collect(),
             Capability::Causes(e) => e.variable().cloned().into_iter().collect(),
             Capability::Param(_) | Capability::Every(_) => Vec::new(),
         };
@@ -978,8 +983,8 @@ fn freshen_capabilities(
     }
 }
 
-/// A known capability set's copy: its requirements and raised types freshened, as a copied
-/// variable's own capabilities are ([`Copied`]).
+/// A known capability set's copy: every type it holds freshened, as a copied variable's own
+/// capabilities are ([`Copied`]).
 fn freshen_capability_set(
     solver: &mut Solver,
     lim: Level,
@@ -1001,7 +1006,31 @@ fn freshen_capability_set(
                 let ty = freshen_above(solver, lim, &raised.ty, target, cache);
                 crate::ccl::capabilities::Effect::Raise(raised.instantiated(ty, cache.use_at))
             }
-            e => e.clone(),
+            e => e.map_types(&mut |ty| freshen_above(solver, lim, ty, target, cache)),
+        })
+        .collect();
+    copy.tops = set
+        .tops
+        .iter()
+        .map(|top| crate::ccl::capabilities::Every {
+            except: top
+                .except
+                .iter()
+                .map(|item| item.map_types(&mut |ty| freshen_above(solver, lim, ty, target, cache)))
+                .collect(),
+            ..top.clone()
+        })
+        .collect();
+    copy.params = set
+        .params
+        .iter()
+        .map(|param| crate::ccl::capabilities::ClauseParam {
+            except: param
+                .except
+                .iter()
+                .map(|item| item.map_types(&mut |ty| freshen_above(solver, lim, ty, target, cache)))
+                .collect(),
+            ..param.clone()
         })
         .collect();
     copy.vars = set
@@ -1117,7 +1146,10 @@ fn freshen_filter_item(
                 .collect();
             Capability::Param(param)
         }
-        item => cache.renamed_capability(&item),
+        item => {
+            let item = item.map_types(&mut |ty| freshen_above(solver, lim, ty, target, cache));
+            cache.renamed_capability(&item)
+        }
     }
 }
 
@@ -1184,7 +1216,10 @@ impl Copied for Capabilities {
                     );
                 }
                 _ => {
-                    let item = cache.renamed_capability(&capability.item);
+                    let item = capability
+                        .item
+                        .map_types(&mut |ty| freshen_above(solver, lim, ty, target, cache));
+                    let item = cache.renamed_capability(&item);
                     copy.record(
                         solver,
                         crate::ccl::capabilities::LocatedCapability { item, ..capability },
@@ -1218,11 +1253,25 @@ impl Copied for Capabilities {
             {
                 *used_at = None;
             }
+            upper.set = upper
+                .set
+                .map_types(&mut |ty| freshen_above(solver, lim, ty, target, cache));
             upper.set.requires = upper
                 .set
                 .requires
                 .into_iter()
-                .map(|r| freshen_requirement(solver, lim, &r, target, cache))
+                .map(|r| {
+                    if r.ordering().is_some() {
+                        freshen_requirement(solver, lim, &r, target, cache)
+                    } else {
+                        r
+                    }
+                })
+                .collect();
+            upper.forbidden = upper
+                .forbidden
+                .iter()
+                .map(|e| e.map_types(&mut |ty| freshen_above(solver, lim, ty, target, cache)))
                 .collect();
             upper.inferred_realm = upper
                 .inferred_realm
@@ -2882,6 +2931,51 @@ mod tests {
     use super::*;
     use crate::ccl::ty::{FunKind, FunKindVar, KindPin};
     use crate::ccl::{BaseType, InferVar};
+
+    #[test]
+    fn freshening_reference_footprints_shares_the_address_type() {
+        use crate::ccl::capabilities::{Capability, Effect, LocatedCapability, Requirement};
+        use crate::ccl::place::Footprint;
+        let solver = &mut Solver::new();
+        let addresses = Type::Infer(InferVar::fresh(solver, 5));
+        let region = Footprint::reference(addresses.clone(), None);
+        let caps = CapabilityVar::fresh(solver, 5, &Telescope::empty());
+        for item in [
+            Capability::Requires(Requirement::read_cell_region(region.clone())),
+            Capability::Causes(Effect::WriteCell(region)),
+        ] {
+            caps.record(solver, LocatedCapability { item, at: None });
+        }
+        let mut cache = FreshenCache::new();
+        let fresh = freshen_above(solver, 0, &addresses, FreshenLevel::At(1), &mut cache);
+        assert_ne!(fresh, addresses);
+        let copy = freshen_handle(solver, 0, &caps, FreshenLevel::At(1), &mut cache);
+        let region = Footprint::reference(fresh.clone(), None);
+        let set = copy.resolved_set(solver);
+        assert_eq!(
+            set.requires,
+            [Requirement::read_cell_region(region.clone())].into()
+        );
+        assert_eq!(set.causes, [Effect::WriteCell(region)].into());
+        let concrete = crate::ccl::place::address_type(
+            &crate::ccl::Label::new("site"),
+            Type::Base(BaseType::Unit),
+        );
+        crate::ccl::infer::solver::constrain_subtype(
+            solver,
+            &concrete,
+            &fresh,
+            &mut crate::ccl::infer::solver::ConstrainCache::new(),
+        )
+        .unwrap();
+        let resolved = copy.resolved_set(solver).with_types_resolved(solver);
+        let expected = Footprint::reference(concrete, None);
+        assert_eq!(
+            resolved.requires,
+            [Requirement::read_cell_region(expected.clone())].into()
+        );
+        assert_eq!(resolved.causes, [Effect::WriteCell(expected)].into());
+    }
 
     #[test]
     fn freshening_a_transaction_requirement_shares_its_realm_with_the_type() {
