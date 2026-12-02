@@ -2028,8 +2028,9 @@ fn a_nested_for_over_a_groups_rows() {
     .expect("the program file is written");
     let mut child = std::process::Command::new("sh")
         .arg("-c")
-        .arg(format!("ulimit -v {ADDRESS_SPACE_KIB}; exec \"$0\" \"$1\""))
+        .arg(format!("ulimit -v {ADDRESS_SPACE_KIB}; exec \"$0\" \"$@\""))
         .arg(crate::it::cli::executable())
+        .args(crate::it::cli::HARNESS_ARGS)
         .arg(&path)
         .env(crate::it::cli::AS_CLI, "1")
         .stdout(std::process::Stdio::null())

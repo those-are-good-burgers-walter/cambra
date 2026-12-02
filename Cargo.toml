@@ -41,11 +41,10 @@ compiler-scaling = []
 # The differential interpreter, for the differential suite. A dev-dependency because only the
 # tests compare the two; the library must not consult the interpreter it is checked against.
 chl-interp = { path = "chl-interp" }
-# Runs the test executable as the `cambra` command line before libtest's `main` when a test
-# spawns it (`tests/it/mod.rs`, `cli`).
+# Sets the standard output aside before libtest's `main` when a test spawns the test executable
+# as the `cambra` command line (`tests/it/mod.rs`, `cli`).
 ctor = "1.0.14"
-# The command line ignores `SIGPIPE` as an executable's `main` would, which that early start
-# precedes (`tests/it/mod.rs`, `cli`).
+# The file-descriptor calls that set the standard output aside and restore it.
 libc = "0.2.191"
 microbench = "0.5.0"
 rstest = { version = "0.26.1", features = ["async-timeout"] }
@@ -59,12 +58,21 @@ chl-parser = { path = "chl-parser" }
 # The language server `--lsp` runs. See cambra-lsp/design-cambra-lsp.md.
 cambra-lsp = { path = "cambra-lsp" }
 ariadne = "0.4"
+# Builds the SMT-LIB text of a refinement-entailment query.
 easy-smt = "0.3.2"
 indoc = "1.0"
 log = "0.4.29"
 env_logger = "0.11.9"
 tiny_http = { package = "teeny-http", version = "0.12.1" }
 bit-set = "0.8.0"
+# Decides refinement-entailment queries in process (`src/ccl/infer/solver/smt.rs`) with Z3
+# built from source and linked statically (`vendored`: cmake and a C++ compiler at build time,
+# no network). Pinned exactly: its answers decide what the type checker accepts, so a new
+# release changes that only with a commit.
+z3-sys = { version = "=0.14.2", features = ["vendored"] }
+# The Z3 source `z3-sys` builds, Z3 5.4.1. Nothing names the crate; it is listed to pin it,
+# because `z3-sys` accepts any `504.x` and `Cargo.lock` is not committed.
+z3-src = "=504.1.0"
 intervalsets = "0.1.0-alpha.2"
 # Pinned to the version `intervalsets` already pulls in, so the tree builds one copy.
 itertools = "0.13"
@@ -109,8 +117,21 @@ debug = "line-tables-only"
 opt-level = 1
 lto = "off"
 
+# `z3-sys`'s build script compiles Z3 with cmake in the build type its own profile selects:
+# `Debug` at opt-level 0, unoptimized and with Z3's internal assertions on, and
+# `RelWithDebInfo` with any debug info on, whose `libz3.a` is 1.4G. Opt-level 3 without debug
+# info builds `Release`: a 96M `libz3.a`, in about the same time. `test` and `no-assertions`
+# inherit this override from `dev`.
+[profile.dev.package.z3-sys]
+opt-level = 3
+debug = false
+
 [profile.release]
 debug = "line-tables-only"
+
+# `Release` rather than `RelWithDebInfo`, as in `dev` above.
+[profile.release.package.z3-sys]
+debug = false
 
 # `dev`'s build with `debug_assertions` off — the configuration a release build compiles,
 # without paying release codegen. `debug-assertions` is a codegen flag rather than a runtime

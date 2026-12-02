@@ -599,8 +599,13 @@ enum Mode {
 
 /// Runs a given Cambra file, specified as the first command-line argument.
 pub fn main() {
+    main_with_args(std::env::args().collect());
+}
+
+/// [`main`] on `args` rather than on the process's arguments: the executable's name, then the
+/// command line's arguments.
+pub fn main_with_args(args: Vec<String>) {
     env_logger::init();
-    let args: Vec<String> = std::env::args().collect();
 
     // The language server speaks on stdout, so it runs before anything else
     // could print there.

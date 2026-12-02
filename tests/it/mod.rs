@@ -61,47 +61,121 @@ mod type_predicates;
 ///
 /// The suite builds no `cambra` executable: that would need the library compiled again
 /// without `cfg(test)` (`Cargo.toml`, above the `[[bin]]`). A test spawns this executable
-/// instead, with [`AS_CLI`] set, and [`run_as_cli`] runs the command line before libtest's
-/// `main` starts, exiting with its status.
+/// instead, with [`AS_CLI`] set and [`HARNESS_ARGS`] ahead of the command line's arguments.
+/// libtest's `main` then runs [`as_cli`] alone, which runs the command line and exits with its
+/// status.
+///
+/// The command line runs inside `main` rather than before it, because it reaches Z3, whose C++
+/// static constructors run before `main` in an order the linker chooses. Before `main`,
+/// [`set_stdout_aside`] only moves the standard output away from libtest's banner.
 pub(crate) mod cli {
+    use std::io::Write as _;
     use std::path::PathBuf;
     use std::process::Command;
+    use std::sync::atomic::{AtomicI32, Ordering};
 
     /// Set in a spawned test executable's environment to make it the command line.
     pub(crate) const AS_CLI: &str = "CAMBRA_TEST_AS_CLI";
 
-    /// This test executable, which runs as `cambra` under [`AS_CLI`]: for a caller that
-    /// spawns it through another program and sets [`AS_CLI`] there.
+    /// libtest's arguments that run [`as_cli`] alone, without capturing its output. One test
+    /// thread also turns off libtest's report of a test running past 60 seconds, which would
+    /// print into the command line's output. The command line's arguments follow the `--`:
+    /// libtest reads them as further `--exact` name filters, which name no test.
+    pub(crate) const HARNESS_ARGS: [&str; 6] = [
+        "--exact",
+        "--test-threads=1",
+        "--no-capture",
+        "--quiet",
+        "it::cli::as_cli",
+        "--",
+    ];
+
+    /// This test executable, which runs as `cambra` under [`AS_CLI`] with [`HARNESS_ARGS`]:
+    /// for a caller that spawns it through another program and passes both there.
     pub(crate) fn executable() -> PathBuf {
         std::env::current_exe().expect("the test executable has a path")
     }
 
-    /// `cambra`, with no arguments yet.
+    /// `cambra`, with none of the command line's arguments yet.
     pub(crate) fn command() -> Command {
         let mut command = Command::new(executable());
-        command.env(AS_CLI, "1");
+        command.env(AS_CLI, "1").args(HARNESS_ARGS);
         command
     }
 
-    /// Runs the command line and exits, when this process was spawned as it.
+    /// The process's standard output while [`set_stdout_aside`] points file descriptor 1 at
+    /// `/dev/null`, or -1.
+    static STDOUT: AtomicI32 = AtomicI32::new(-1);
+
+    /// Points the standard output at `/dev/null` until [`as_cli`] restores it, when this
+    /// process was spawned as the command line, so libtest's banner does not reach the
+    /// command line's output.
     ///
-    /// This runs before `main`, so before the start-up an executable's `main` gets: it
-    /// ignores `SIGPIPE` here as that start-up would, so a write to a closed pipe is an
-    /// error the command line reports rather than a signal that kills it. A panic exits with
-    /// the status an executable's panicking `main` would, its message already printed by the
-    /// panic hook.
+    /// This runs before `main`. It calls only `libc`, so it depends on no other static
+    /// initializer having run.
     #[ctor::ctor(unsafe)]
-    fn run_as_cli() {
+    fn set_stdout_aside() {
         if std::env::var_os(AS_CLI).is_none() {
             return;
         }
-        // SAFETY: the process is single-threaded here, before `main`, and `SIG_IGN` installs
-        // no handler.
-        #[cfg(unix)]
+        // SAFETY: each call takes and returns file descriptors only; a failure leaves
+        // `STDOUT` at -1, which `as_cli` reports.
         unsafe {
-            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            let saved = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 3);
+            if saved < 0 {
+                return;
+            }
+            let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+            if null < 0 || libc::dup2(null, 1) < 0 {
+                libc::close(saved);
+                return;
+            }
+            libc::close(null);
+            STDOUT.store(saved, Ordering::Relaxed);
         }
-        let status = match std::panic::catch_unwind(crate::cli::main) {
+    }
+
+    /// Runs the command line and exits, when this process was spawned as it; passes
+    /// otherwise.
+    ///
+    /// The command line runs on a thread named `main` with an 8 MiB stack, the main thread
+    /// an executable's `main` gets on Linux and macOS. `SIGPIPE` is ignored, as the Rust
+    /// runtime's start-up ignores it before any `main`, so a write to a closed pipe is an error
+    /// the command line reports rather than a signal that kills it. A panic exits with the status an
+    /// executable's panicking `main` would, its message already printed by the panic hook.
+    #[test]
+    fn as_cli() {
+        if std::env::var_os(AS_CLI).is_none() {
+            return;
+        }
+        let saved = STDOUT.load(Ordering::Relaxed);
+        assert!(
+            saved >= 0,
+            "the standard output was not set aside before `main`"
+        );
+        // Whatever libtest left buffered goes to `/dev/null`.
+        std::io::stdout()
+            .flush()
+            .expect("the standard output flushes");
+        // SAFETY: `saved` is the descriptor `set_stdout_aside` duplicated, owned by nothing
+        // else.
+        unsafe {
+            assert!(libc::dup2(saved, 1) >= 0, "the standard output is restored");
+            libc::close(saved);
+        }
+        let mut args = std::env::args();
+        let name = args
+            .next()
+            .expect("the executable's name is the first argument");
+        let args: Vec<String> = std::iter::once(name)
+            .chain(args.skip_while(|arg| arg != "--").skip(1))
+            .collect();
+        let main = std::thread::Builder::new()
+            .name("main".to_owned())
+            .stack_size(8 << 20)
+            .spawn(move || crate::cli::main_with_args(args))
+            .expect("the command line's thread spawns");
+        let status = match main.join() {
             Ok(()) => 0,
             Err(_) => 101,
         };
