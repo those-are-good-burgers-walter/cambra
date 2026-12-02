@@ -1442,6 +1442,7 @@ mod tests {
             }),
             TypedExpr::expr_stmt(var("stmt"), var("rest")),
             node(N::Begin {
+                domain: Type::default_txn_for_tests(),
                 body: Box::new(var("bg")),
                 commits_on: None,
             }),
@@ -1540,7 +1541,7 @@ mod tests {
                 body: var("wbody"),
                 fed_back: Vec::new(),
             }],
-            domain: Type::Txn,
+            domain: Type::default_txn_for_tests(),
             parameter: None,
         })
     }
