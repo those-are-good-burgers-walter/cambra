@@ -144,7 +144,7 @@ fn a_captured_callback_separates_transactional_reads() {
             difference << after - before
         sum(difference)
     "#},
-        Value::Int(5),
+        Value::int(5),
     );
 }
 
@@ -161,7 +161,7 @@ fn an_inner_transactional_writer_does_not_change_its_shadowed_value_parameter() 
             counter: Mut(Int, Txn) := 7
             outer(10, &counter) + await_final(counter)
         "#},
-        Value::Int(18),
+        Value::int(18),
     );
 }
 
@@ -190,7 +190,7 @@ fn an_unannotated_transactional_writer_borrows_its_parameters() {
         transfer(&a, &b, 30)
         await_final(a) + await_final(b) * 10
     "#},
-        Value::Int(370),
+        Value::int(370),
     );
 }
 
@@ -204,7 +204,7 @@ fn a_value_argument_is_read_before_the_call_borrows_the_same_place() {
         bump(x, &x)
         x
     "#},
-        Value::Int(2),
+        Value::int(2),
     );
 }
 
@@ -234,7 +234,7 @@ fn iteration_of_a_feed_argument_reads_its_collection() {
         out << 2
         sum(each(out))
     "#},
-        Value::Int(5),
+        Value::int(5),
     );
 }
 
@@ -370,7 +370,7 @@ fn iteration_of_a_feed_argument_reads_its_collection() {
     sum(out)
 "#}, 7)]
 fn places_and_values(#[case] code: &str, #[case] expected: i64) {
-    check_scalar(code, Value::Int(expected));
+    check_scalar(code, Value::int(expected));
 }
 
 #[rstest]
@@ -683,7 +683,7 @@ fn a_module_explicitly_exports_a_deferred_value() {
             "#},
             )],
         ),
-        Value::Int(7),
+        Value::int(7),
     );
 }
 
@@ -709,7 +709,7 @@ fn a_module_declares_a_feed_for_its_caller() {
             "#},
             )],
         ),
-        Value::Int(6),
+        Value::int(6),
     );
 }
 
@@ -766,7 +766,7 @@ fn a_module_declares_a_feed_for_its_caller() {
     sum([sum(row) for row in rows])
 "#}, 6)]
 fn feeds_read_values_without_moves(#[case] code: &str, #[case] expected: i64) {
-    check_scalar(code, Value::Int(expected));
+    check_scalar(code, Value::int(expected));
 }
 
 #[rstest]
@@ -812,7 +812,7 @@ fn feeds_read_values_without_moves(#[case] code: &str, #[case] expected: i64) {
     sum(out)
 "#}, 3)]
 fn scoped_feed_references(#[case] code: &str, #[case] expected: i64) {
-    check_scalar(code, Value::Int(expected));
+    check_scalar(code, Value::int(expected));
 }
 
 #[rstest]
@@ -843,7 +843,7 @@ fn scoped_feed_references(#[case] code: &str, #[case] expected: i64) {
     sum(make(7))
 "#}, 7)]
 fn feed_signature_scopes(#[case] code: &str, #[case] expected: i64) {
-    check_scalar(code, Value::Int(expected));
+    check_scalar(code, Value::int(expected));
 }
 
 #[rstest]
@@ -1234,7 +1234,7 @@ fn test_feed_and_define_operators(#[case] code: &str, #[case] expected: Tile) {
         y = f(i, &o)
         t := t + y
     sum(o) * 100 + t
-"}, Value::Int(612))]
+"}, Value::int(612))]
 #[case::in_a_bound_conditional(indoc! {"
     o: Feed(_)
     t := 0
@@ -1246,7 +1246,7 @@ fn test_feed_and_define_operators(#[case] code: &str, #[case] expected: Tile) {
         y = f(i, &o) if i > 1 else 0
         t := t + y
     sum(o) * 100 + t
-"}, Value::Int(510))]
+"}, Value::int(510))]
 #[case::in_a_bound_match(indoc! {"
     o: Feed(_)
     t := 0
@@ -1260,7 +1260,7 @@ fn test_feed_and_define_operators(#[case] code: &str, #[case] expected: Tile) {
                 k
         t := t + y
     sum(o) * 100 + t
-"}, Value::Int(114))]
+"}, Value::int(114))]
 #[case::fed_value_reads_the_accumulator(indoc! {"
     o: Feed(_)
     t := 0
@@ -1274,7 +1274,7 @@ fn test_feed_and_define_operators(#[case] code: &str, #[case] expected: Tile) {
                 k
         t := t + y
     sum(o) * 100 + t
-"}, Value::Int(7409))]
+"}, Value::int(7409))]
 #[case::in_a_nested_loop(indoc! {"
     o: Feed(_)
     t := 0
@@ -1286,7 +1286,7 @@ fn test_feed_and_define_operators(#[case] code: &str, #[case] expected: Tile) {
             y = f(i * j, &o)
             t := t + y
     sum(o) * 1000 + t
-"}, Value::Int(90094))]
+"}, Value::int(90094))]
 #[case::under_an_if(indoc! {"
     o: Feed(_)
     t := 0
@@ -1298,7 +1298,7 @@ fn test_feed_and_define_operators(#[case] code: &str, #[case] expected: Tile) {
             y = f(i, &o)
             t := t + y
     sum(o) * 100 + t
-"}, Value::Int(507))]
+"}, Value::int(507))]
 fn feed_in_a_binding_in_an_accumulator_loop(#[case] code: &str, #[case] expected: Value) {
     check_scalar(code, expected);
 }
@@ -1402,7 +1402,7 @@ fn a_comprehension_reads_a_feed_channel(#[case] read: &str, #[case] expected: i6
             "},
             read
         ),
-        Value::Int(expected),
+        Value::int(expected),
     );
 }
 
@@ -1430,7 +1430,7 @@ fn a_filtered_comprehension_reads_a_feed_channel(#[case] read: &str, #[case] exp
             with begin():
                 out << v
     "};
-    check_scalar(&format!("{feed}{read}"), Value::Int(expected));
+    check_scalar(&format!("{feed}{read}"), Value::int(expected));
 }
 
 /// The same filtered read **bound to a name** before it is consumed. The binding's
@@ -1449,7 +1449,7 @@ fn a_let_bound_filtered_comprehension_reads_a_feed_channel() {
             c = [x for x in out if x > 1]
             sum(c)
         "},
-        Value::Int(2),
+        Value::int(2),
     );
 }
 
@@ -1465,7 +1465,7 @@ fn a_comprehension_reads_a_feed_channel_fed_outside_a_transaction() {
                 out << v
             sum([x for x in out])
         "},
-        Value::Int(3),
+        Value::int(3),
     );
 }
 
@@ -1606,7 +1606,7 @@ fn a_default_arm_feeds_its_own_defer(
             case `b(k):
                 o << k * 10
     sum(o)
-"}, Value::Int(33))]
+"}, Value::int(33))]
 #[case::two_feeds_in_an_arm(indoc! {"
     o: Feed(_)
     for m in [`a(2), `b(3)]:
@@ -1617,7 +1617,7 @@ fn a_default_arm_feeds_its_own_defer(
             case `b(k):
                 o << k * 10
     sum(o)
-"}, Value::Int(232))]
+"}, Value::int(232))]
 fn match_arms_beyond_one_feed_in_a_loop(#[case] code: &str, #[case] expected: Value) {
     check_scalar(code, expected);
 }
@@ -1643,7 +1643,7 @@ fn match_arms_beyond_one_feed_in_a_loop(#[case] code: &str, #[case] expected: Va
                 c << i * 100
         sum(a) * 10000 + sum(b) * 100 + sum(c)
     "#},
-    Value::Int(12300)
+    Value::int(12300)
 )]
 // One defer fed from non-contiguous arms, with the sibling's arm between them: its two
 // channels union, and the arm in between keeps its guard in their predicates.
@@ -1660,7 +1660,7 @@ fn match_arms_beyond_one_feed_in_a_loop(#[case] code: &str, #[case] expected: Va
                 a << i
         sum(a) * 10 + sum(b)
     "#},
-    Value::Int(42)
+    Value::int(42)
 )]
 // A read of the first defer between the loop and the program's value, which puts the
 // two defers in separate clusters.
@@ -1676,7 +1676,7 @@ fn match_arms_beyond_one_feed_in_a_loop(#[case] code: &str, #[case] expected: Va
         t = sum(a)
         t * 10 + sum(b)
     "#},
-    Value::Int(21)
+    Value::int(21)
 )]
 fn more_defers_off_one_conditional(#[case] code: &str, #[case] expected: Value) {
     check_scalar(code, expected);
@@ -1699,7 +1699,7 @@ fn more_defers_off_one_conditional(#[case] code: &str, #[case] expected: Value) 
             o << t
         sum(o)
     "#},
-    Value::Int(33)
+    Value::int(33)
 )]
 // Two, so the statement between the feeds separates a feed to each. The reads are
 // weighted apart, so a fan-out routing an arm's values into the wrong one fails here.
@@ -1713,7 +1713,7 @@ fn more_defers_off_one_conditional(#[case] code: &str, #[case] expected: Value) 
             b << t
         sum(a) * 100 + sum(b)
     "#},
-    Value::Int(330)
+    Value::int(330)
 )]
 // The `yield` spelling of the first, inside a generator function.
 #[case(
@@ -1725,7 +1725,7 @@ fn more_defers_off_one_conditional(#[case] code: &str, #[case] expected: Value) 
                 yield t
         sum(g([1, 2]))
     "#},
-    Value::Int(33)
+    Value::int(33)
 )]
 // Two `yield`s in one iteration with nothing between them.
 #[case(
@@ -1736,7 +1736,7 @@ fn more_defers_off_one_conditional(#[case] code: &str, #[case] expected: Value) 
                 yield i * 10
         sum(g([1, 2]))
     "#},
-    Value::Int(33)
+    Value::int(33)
 )]
 fn interleaved_feeds_in_a_loop_body(#[case] code: &str, #[case] expected: Value) {
     check_scalar(code, expected);
@@ -2076,7 +2076,7 @@ fn a_feed_out_of_a_static_product_preserves_its_computed_sibling(#[case] unpack:
         sum(o)
     "#}
     .replace("{unpack}", unpack);
-    check_scalar(&program, Value::Int(7));
+    check_scalar(&program, Value::int(7));
     let expr = cambra::ccl::context::compile_to(
         &LoadedProgram::test(&program),
         cambra::ccl::context::Phase::Inline,
@@ -2114,7 +2114,7 @@ fn a_static_product_keeps_the_mutable_value_it_captured(#[case] pack: &str, #[ca
     "#}
     .replace("{pack}", pack)
     .replace("{unpack}", unpack);
-    check_scalar(&program, Value::Int(1));
+    check_scalar(&program, Value::int(1));
 }
 
 #[rstest]
@@ -2144,7 +2144,7 @@ fn a_static_product_retains_a_payload_domain_keyed_by_its_loop(#[case] select: &
         sum([sum(row) for row in alias])
     "#}
     .replace("{select}", select.trim_end());
-    check_scalar(&program, Value::Int(8));
+    check_scalar(&program, Value::int(8));
 }
 
 #[test]
@@ -2178,7 +2178,7 @@ fn a_product_projection_selects_one_of_two_channels() {
                 first << [k for k in source if k > i]
             sum([sum(row) for row in selected]) + sum(packed.1)
         "#},
-        Value::Int(107),
+        Value::int(107),
     );
 }
 
@@ -2211,7 +2211,7 @@ fn a_feed_beside_a_list_literal_in_a_tuple_is_fed() {
             xs, o = t
             out << 2
             sum(o) + sum(xs)"},
-        Value::Int(6),
+        Value::int(6),
     );
 }
 
@@ -2229,7 +2229,7 @@ for p in [1,2,3]:
     o << x
 x
         "#},
-        Value::Int(3),
+        Value::int(3),
     )
 }
 
@@ -2295,7 +2295,7 @@ fn loop_feeds_a_channel_read_above_it() {
                 fed += 1
             total + fed
         "},
-        Value::Int(9),
+        Value::int(9),
     );
 }
 
@@ -2325,7 +2325,7 @@ fn loop_adds_the_total_of_its_own_feed() {
                 fed += total
             total + fed
         "},
-        Value::Int(24),
+        Value::int(24),
     );
 }
 
@@ -2396,7 +2396,7 @@ fn loop_adds_the_total_of_its_own_feed() {
     30
 )]
 fn a_declared_feed_is_fed(#[case] code: &str, #[case] expected: i64) {
-    check_scalar(code, Value::Int(expected));
+    check_scalar(code, Value::int(expected));
 }
 
 /// A feed a loop's body declares is fed from one place in the iteration, which may sit under
@@ -2493,7 +2493,7 @@ fn a_declared_feed_is_fed(#[case] code: &str, #[case] expected: i64) {
     12
 )]
 fn a_feed_a_loop_body_declares_is_fed_from_one_place(#[case] code: &str, #[case] expected: i64) {
-    check_scalar(code, Value::Int(expected));
+    check_scalar(code, Value::int(expected));
 }
 
 /// A feed a loop's body declares and feeds from two places, both arms of an `if` included,
@@ -2594,7 +2594,7 @@ fn a_definition_is_named_when_its_element_type_fails() {
 )]
 
 fn a_feed_annotation_states_a_feed(#[case] code: &str, #[case] expected: i64) {
-    check_scalar(code, Value::Int(expected));
+    check_scalar(code, Value::int(expected));
 }
 
 /// An annotated Feed parameter borrows its argument across direct and forwarded calls.
@@ -2635,7 +2635,7 @@ fn a_feed_annotation_states_a_feed(#[case] code: &str, #[case] expected: i64) {
     3
 )]
 fn an_annotated_parameter_is_fed(#[case] code: &str, #[case] expected: i64) {
-    check_scalar(code, Value::Int(expected));
+    check_scalar(code, Value::int(expected));
 }
 
 /// A module declares a Feed whose values are forwarded to its borrowed outputs.
@@ -2665,7 +2665,7 @@ fn a_module_feed_fans_out() {
     "#},
             )],
         ),
-        Value::Int(66),
+        Value::int(66),
     );
 }
 
@@ -2702,7 +2702,7 @@ fn module_feeds_combine_writers(
     .replace("{result}", result);
     check_program_scalar(
         &program(&root, &[("factory", &module)]),
-        Value::Int(expected),
+        Value::int(expected),
     );
 }
 
@@ -2728,7 +2728,7 @@ fn module_runs_declare_distinct_feeds() {
             "#},
             )],
         ),
-        Value::Int(12),
+        Value::int(12),
     );
 }
 
@@ -3621,7 +3621,7 @@ fn a_channel_states_a_condition_it_can(
     sum(ys) + s
 "}, 33)]
 fn a_feed_in_a_writing_branch_shares_its_bindings(#[case] code: &str, #[case] expected: i64) {
-    check_scalar(code, Value::Int(expected));
+    check_scalar(code, Value::int(expected));
 }
 
 /// A row fed through a `Feed` parameter, computed by a refined operation over the read of an
@@ -3721,7 +3721,7 @@ fn a_collection_fed_through_an_inferred_parameter_keeps_its_domain() {
                 emit(i, &out)
             sum([sum(row) for row in out])
         "#},
-        Value::Int(15),
+        Value::int(15),
     );
 }
 
@@ -3760,7 +3760,7 @@ fn refined_read_fed_from_a_nested_loop() {
                 x += 1
             sum(out)
         "},
-        Value::Int(96),
+        Value::int(96),
     );
 }
 
@@ -3779,7 +3779,7 @@ fn a_nested_feed_filter_reads_each_groups_elements(#[case] limit: i64, #[case] e
                         out << sum(g)
             sum(out)
         "},
-        Value::Int(expected),
+        Value::int(expected),
     );
 }
 
@@ -3801,7 +3801,7 @@ fn inferred_feed_rows_survive_nested_branches_and_calls() {
                 x += 1
             sum(out)
         "#},
-        Value::Int(45),
+        Value::int(45),
     );
 }
 
@@ -3817,7 +3817,7 @@ fn inferred_feed_rows_keep_nested_payload_domains() {
                 x += 1
             sum([sum(row) for row in out]) + x
         "#},
-        Value::Int(19),
+        Value::int(19),
     );
 }
 
@@ -3835,7 +3835,7 @@ fn inferred_feed_rows_keep_a_shared_filtered_binding_in_a_branch() {
                     total += sum(kept)
             sum([sum(row) for row in out]) + total
         "#},
-        Value::Int(6),
+        Value::int(6),
     );
 }
 
@@ -3853,7 +3853,7 @@ fn correlated_inner_payload_preserves_its_dependent_domains() {
                 x += 1
             sum([sum(row) for row in out]) + x
         "#},
-        Value::Int(14),
+        Value::int(14),
     );
 }
 
@@ -3893,7 +3893,7 @@ fn correlated_inner_payload_keeps_mapped_and_nested_domains(
     #[case] program: &str,
     #[case] expected: i64,
 ) {
-    check_scalar(program, Value::Int(expected));
+    check_scalar(program, Value::int(expected));
 }
 
 #[rstest]

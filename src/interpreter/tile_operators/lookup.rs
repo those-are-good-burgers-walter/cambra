@@ -1084,9 +1084,9 @@ mod tests {
             scalar_tile_to_column_value(out.deepest_values().clone()),
             Tile::from_values(
                 vec![
-                    some_of(Value::Int(10)),
+                    some_of(Value::int(10)),
                     none(),
-                    some_of(Value::Int(20)),
+                    some_of(Value::int(20)),
                     none()
                 ],
                 &option_of_int()
@@ -1113,7 +1113,7 @@ mod tests {
         assert_eq!(
             scalar_tile_to_column_value(out.deepest_values().clone()),
             Tile::from_values(
-                vec![some_of(Value::Int(10)), some_of(Value::Int(20))],
+                vec![some_of(Value::int(10)), some_of(Value::int(20))],
                 &option_of_int()
             )
         );
@@ -1419,7 +1419,7 @@ mod tests {
             vec![0, 1, 3, 4],
             Tile::Scalar(ColumnValue::UInts(vec![0, 0, 1, 0, 0])),
             Box::new(Tile::Scalar(ColumnValue::Ints(vec![5, 6, 7, 8, 9]))),
-            Predicate::True.beneath(&[Value::UInt(0), Value::Int(2)], 0),
+            Predicate::True.beneath(&[Value::UInt(0), Value::int(2)], 0),
             BitSet::new(),
         );
         let entries = Tile::Record {
@@ -1444,7 +1444,7 @@ mod tests {
                         vec![0, 2, 3],
                         Tile::Scalar(ColumnValue::Ints(vec![1, 2, 1, 1])),
                         Box::new(entries),
-                        Predicate::exactly(&[Value::UInt(1), Value::Int(1)]),
+                        Predicate::exactly(&[Value::UInt(1), Value::int(1)]),
                         BitSet::new(),
                     ),
                 ),
@@ -1692,9 +1692,9 @@ mod projection_tests {
         assert_eq!(
             answers(&morsel),
             vec![
-                (2, some_of(Value::Int(102))),
+                (2, some_of(Value::int(102))),
                 (3, none()),
-                (4, some_of(Value::Int(104))),
+                (4, some_of(Value::int(104))),
                 (5, none()),
             ]
         );
@@ -1722,9 +1722,9 @@ mod projection_tests {
         assert_eq!(
             answers(&next),
             vec![
-                (4, some_of(Value::Int(104))),
+                (4, some_of(Value::int(104))),
                 (5, none()),
-                (6, some_of(Value::Int(106))),
+                (6, some_of(Value::int(106))),
                 (7, none()),
             ]
         );

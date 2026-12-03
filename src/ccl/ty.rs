@@ -8262,8 +8262,8 @@ mod tests {
         let at = |solver: &mut Solver, x_at: i64, z_at: i64| {
             Subst::then(
                 solver,
-                &Subst::discharge(x.clone(), TypedExpr::lit(Lit::Int(x_at))),
-                &Subst::discharge(z.clone(), TypedExpr::lit(Lit::Int(z_at))),
+                &Subst::discharge(x.clone(), TypedExpr::lit(Lit::int(x_at))),
+                &Subst::discharge(z.clone(), TypedExpr::lit(Lit::int(z_at))),
             )
         };
         let reading_x = Type::refined_one(
@@ -8368,7 +8368,7 @@ mod tests {
             int.clone(),
             &[
                 TypedExpr::var(Name::elem()).with_ty(int.clone()),
-                TypedExpr::lit(Lit::Int(1)).with_ty(int.clone()),
+                TypedExpr::lit(Lit::int(1)).with_ty(int.clone()),
             ],
         );
         assert_eq!(refined.to_string(), "{Int | __elem == __elem^1 + 1}");
@@ -8450,14 +8450,14 @@ mod tests {
     /// a projection whose term was re-pointed compares by the new term rather than the cached one.
     #[test]
     fn a_witness_projection_re_pointed_to_another_term_compares_by_the_new_term() {
-        let one = || Rc::new(TypedExpr::lit(Lit::Int(1)));
+        let one = || Rc::new(TypedExpr::lit(Lit::int(1)));
         let mut projection = WitnessProjection::new(one(), 0);
         let other = WitnessProjection::new(one(), 0);
         assert_eq!(
             projection, other,
             "equal terms at distinct `Rc`s compare by normal form"
         );
-        projection.term = Rc::new(TypedExpr::lit(Lit::Int(2)));
+        projection.term = Rc::new(TypedExpr::lit(Lit::int(2)));
         assert_ne!(
             projection, other,
             "the cached normal form belongs to the term the projection no longer holds"
@@ -8571,11 +8571,11 @@ mod tests {
             let cmp = TypedExpr::binop(
                 TypedExpr::var(b.clone()),
                 BinOpKind::Compare(CompareKind::Greater),
-                TypedExpr::lit(Lit::Int(1)),
+                TypedExpr::lit(Lit::int(1)),
             );
             match form {
                 0 => TypedExpr::lambda(b, Occurrence::mint(), Type::Base(BaseType::Int), cmp),
-                1 => TypedExpr::let_bind(b, Occurrence::mint(), TypedExpr::lit(Lit::Int(1)), cmp),
+                1 => TypedExpr::let_bind(b, Occurrence::mint(), TypedExpr::lit(Lit::int(1)), cmp),
                 _ => TypedExpr::match_expr(
                     TypedExpr::lit(Lit::Unit),
                     vec![crate::ccl::Branch {
@@ -8614,7 +8614,7 @@ mod tests {
                 acc.clone(),
                 Occurrence::mint(),
                 Type::mutable(Type::Hole, Type::Base(BaseType::Int)),
-                TypedExpr::lit(Lit::Int(0)),
+                TypedExpr::lit(Lit::int(0)),
                 TypedExpr::for_loop(
                     item.clone(),
                     Occurrence::mint(),
@@ -8664,7 +8664,7 @@ mod tests {
                     Type::Base(BaseType::Int),
                     HistoryKind::Overwrite,
                 ),
-                TypedExpr::lit(Lit::Int(0)),
+                TypedExpr::lit(Lit::int(0)),
                 TypedExpr::begin(TypedExpr::for_loop(
                     item.clone(),
                     Occurrence::mint(),
@@ -8672,7 +8672,7 @@ mod tests {
                     TypedExpr::mut_write_keyed(
                         acc,
                         Occurrence::mint(),
-                        TypedExpr::lit(Lit::Int(key)),
+                        TypedExpr::lit(Lit::int(key)),
                         TypedExpr::var(item),
                     ),
                 )),
@@ -8708,7 +8708,7 @@ mod tests {
             TypedExpr::mut_write(
                 Name::raw("acc"),
                 Occurrence::mint(),
-                TypedExpr::lit(Lit::Int(1)),
+                TypedExpr::lit(Lit::int(1)),
             ),
         );
         let _ = Refinement::born(Rc::new(offending));
@@ -8729,7 +8729,7 @@ mod tests {
             TypedExpr::mut_write(
                 Name::raw("acc"),
                 Occurrence::mint(),
-                TypedExpr::lit(Lit::Int(1)),
+                TypedExpr::lit(Lit::int(1)),
             ),
         ));
         let target = Type::Fun {
@@ -8821,7 +8821,7 @@ mod tests {
             TypedExpr::binop(
                 TypedExpr::var(Name::raw(referenced)),
                 BinOpKind::Compare(CompareKind::Greater),
-                TypedExpr::lit(Lit::Int(1)),
+                TypedExpr::lit(Lit::int(1)),
             )
         };
         let binds_it = TypedExpr::lambda(
@@ -8865,7 +8865,7 @@ mod tests {
             Refinement::born(Rc::new(TypedExpr::binop(
                 TypedExpr::var(name),
                 BinOpKind::Compare(CompareKind::Equals),
-                TypedExpr::lit(Lit::Int(1)),
+                TypedExpr::lit(Lit::int(1)),
             )))
         };
         let (a, b) = (refinement("a"), refinement("b"));
@@ -8904,7 +8904,7 @@ mod tests {
         let inner = Refinement::born(Rc::new(TypedExpr::binop(
             TypedExpr::var(Name::elem()),
             BinOpKind::Compare(CompareKind::Equals),
-            TypedExpr::lit(Lit::Int(1)),
+            TypedExpr::lit(Lit::int(1)),
         )));
         // The outer predicate reads a value typed at the inner refinement's narrowing.
         let outer = Refinement::born(Rc::new(TypedExpr::binop(
@@ -8913,7 +8913,7 @@ mod tests {
                 RefinementSet::one(inner.clone()),
             )),
             BinOpKind::Compare(CompareKind::Equals),
-            TypedExpr::lit(Lit::Int(2)),
+            TypedExpr::lit(Lit::int(2)),
         )));
 
         // Stored outer-first, which is the order the dependency forbids.
@@ -8981,7 +8981,7 @@ mod tests {
             TypedExpr::binop(
                 TypedExpr::var("x"),
                 BinOpKind::Compare(op),
-                TypedExpr::lit(Lit::Int(0)),
+                TypedExpr::lit(Lit::int(0)),
             )
         };
         let cast_pred = |op: CompareKind| {
@@ -9130,12 +9130,12 @@ mod tests {
         let vintage = |marker: i64| {
             let target = ccl_utils::refined_data_fun(
                 Type::Base(BaseType::Int),
-                TypedExpr::lit(Lit::Int(marker)),
+                TypedExpr::lit(Lit::int(marker)),
                 Type::Base(BaseType::Int),
                 FunKind::fresh_data(),
             );
             Refinement::born(Rc::new(
-                ccl_utils::make_cast(TypedExpr::lit(Lit::Int(0)), target)
+                ccl_utils::make_cast(TypedExpr::lit(Lit::int(0)), target)
                     .with_ty(Type::Base(BaseType::Int)),
             ))
         };
