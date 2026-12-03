@@ -1088,6 +1088,11 @@ fn freshen_filter(
             .collect();
         filter.catches = Some(Rc::new(catch.instantiated(clauses)));
     }
+    filter.reference_arguments = filter
+        .reference_arguments
+        .into_iter()
+        .map(|(name, ty)| (name, freshen_above(solver, lim, &ty, target, cache)))
+        .collect();
     filter.stated = filter
         .stated
         .into_iter()
