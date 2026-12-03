@@ -426,6 +426,7 @@ impl DeferredMethod {
                 continue;
             }
             let bounds = v.bounds(solver);
+            pending.extend(bounds.incoming_variables().iter().cloned());
             for bound in bounds.lower().iter().chain(bounds.upper().iter()) {
                 if let Type::Infer(u) = &bound.ty {
                     pending.push(Rc::clone(u));
@@ -666,6 +667,7 @@ fn type_capabilities(solver: &mut Solver, ty: &Type) -> Vec<LocatedCapability> {
     ) {
         if let Type::Infer(v) = ty.peel_refinements() {
             if seen.insert(Rc::as_ptr(v)) {
+                // A mirror's values reached `v` along the edge's near end.
                 let lowers: Vec<Type> = v
                     .bounds(solver)
                     .lower()
@@ -714,7 +716,8 @@ fn receives_a_value(solver: &mut Solver, ty: &Type) -> bool {
         if !seen.insert(Rc::as_ptr(v)) {
             continue;
         }
-        stack.extend(v.bounds(solver).lower().iter().map(|b| b.ty.clone()));
+        // A mirror's values reached `v` along the edge's near end.
+        stack.extend((v.bounds(solver).lower().iter()).map(|b| b.ty.clone()));
     }
     false
 }
@@ -1044,9 +1047,7 @@ impl InferCtx {
         // definition.
         let mut errors = Vec::new();
         for t in &self.capability_tries {
-            if t.var
-                .reaches(&self.solver, &|solver, v| v.supplied_only_by_uses(solver))
-            {
+            if t.var.reaches_open_input(&mut self.solver) {
                 continue;
             }
             // A clause catches a type the compiler carries as an exception.
@@ -1753,10 +1754,9 @@ impl InferCtx {
     /// ([`CapabilityVar::supplied_only_by_uses`]), so a statement or a block reaching one may do
     /// something and is not reported.
     pub(super) fn does_nothing(&mut self) -> Vec<(NodeId, InferError)> {
-        let undetermined = |solver: &Solver, v: &CapabilityVar| v.supplied_only_by_uses(solver);
         let mut idle = |var: &CapabilityVar| {
             var.resolved_set(&mut self.solver).causes_nothing()
-                && !var.reaches(&self.solver, &undetermined)
+                && !var.reaches_open_input(&mut self.solver)
         };
         let empty: Vec<&(NodeId, Rc<CapabilityVar>)> = self
             .capability_transactions
@@ -2180,6 +2180,9 @@ impl InferCtx {
         let written = self.normalize_written(written);
         let var = CapabilityVar::fresh(&mut self.solver, self.level, &self.telescope);
         var.set_open_input(&mut self.solver, written.open_causes);
+        // The written bound comes before any edge out of the variable, which decides what leaves
+        // against it ([`CapabilityVar::bound_above`]).
+        self.bound_written(&var, &written, Blame::Written(written.at));
         // A parameter a clause names relates both ways with the position: what flows in is
         // what the parameter stands for, and the position holds what it stands for. The items
         // the clause lists beside it are the position's own, so they stay out of it.
@@ -2214,7 +2217,6 @@ impl InferCtx {
                 },
             );
         }
-        self.bound_written(&var, &written, Blame::Written(written.at));
         if written.open_requires || written.open_causes {
             var.mark_hole(&mut self.solver, written.at);
         }
@@ -4972,6 +4974,9 @@ impl Typing for InferCtx {
         // exactly those variables. Restore the level on the way out.
         self.level += 1;
         let r = f(self);
+        // The right-hand side's scope closes, and its variables are generalized at the binding
+        // ([`crate::ccl::infer::solver::proxies`]).
+        self.solver.proxies.close_from(self.level);
         self.level -= 1;
         r
     }
