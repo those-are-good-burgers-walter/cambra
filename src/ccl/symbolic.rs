@@ -1034,7 +1034,6 @@ mod tests {
         UnaryOpKind, WriterSite,
     };
     use rstest::rstest;
-    use std::rc::Rc;
 
     // -----------------------------------------------------------------------
     // Per-variant direct-construction tests
@@ -1387,7 +1386,7 @@ mod tests {
             Occurrence::mint(),
             Type::refined_one(
                 Type::Base(BaseType::Int),
-                Refinement::born(Rc::new(Expr::lit(Lit::Bool(true))))
+                Refinement::born(crate::ccl::ty::HeldTerm::new(Expr::lit(Lit::Bool(true))))
             ),
             Expr::var("x"),
         ),
