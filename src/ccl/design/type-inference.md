@@ -2588,9 +2588,10 @@ set during structural normalization does not itself infer those expression trees
 
 #### A shared hole naming a domain states an equation
 
-Lowering uses a shared hole to identify a comprehension's domain with the domain of the
-collection it walks. The forward annotation constraint alone places one bound at the contravariant
-domain position; it does not establish equality between all domains mentioning that variable.
+Lowering uses a shared hole to identify the domain of a comprehension's lambda, a loop or a
+group-by's group with the domain of the collection it walks. The forward annotation constraint
+alone places one bound at the contravariant domain position; it does not establish equality
+between all domains mentioning that variable.
 
 The variable a shared hole normalizes to when it is written as a function annotation's domain
 names one domain (`InferVar::names_domain`, marked by `normalize_annotation`). An edge between
@@ -3767,10 +3768,11 @@ domain of `[y for y in [x for x in xs if x > 1] if t]` is a variable bounded by 
 comprehension's filtered domain, refined by `t`. Tying it to the base of a sibling arm
 `[x for x in xs if t]`, whose layers match, would give the sibling the inner filter, and the two
 arms would agree. Arms whose filters differ report `DomainJoinConflict`, naming each
-domain as the program wrote it: a domain variable both arms reach unions their filters, and keeps
-the two sets it met (`met_refinements`) for the report. Arms with the same filter join, whether
-written inline, bound by `let` or passed as parameters: A-normalization names a variable's
-collection read once in scope (`share_collection_reads`), so the two filters hold one temp.
+domain as the program wrote it: a domain variable both arms reach merges their filters into a set
+that is neither, and keeps the two sets it combined (`combined_refinements`) for the report. Arms
+with the same filter join, whether written inline, bound by `let` or passed as parameters:
+A-normalization names a variable's collection read once in scope (`share_collection_reads`), so
+the two filters hold one temp.
 
 ## 4.7 Dependent sums
 
