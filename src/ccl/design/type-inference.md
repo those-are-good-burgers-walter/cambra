@@ -2149,8 +2149,8 @@ It computes the consumer predicates missing from the producer, then takes one of
 2. If the producer base is an inference variable, constrain it against the consumer base, and
    record the edge as written, a guarded bound checked against each of the variable's lower
    bounds; see [A variable base takes a guarded bound](#a-variable-base-takes-a-guarded-bound).
-3. For a concrete producer with a deficit, use the caller's SMT policy. A structural-only caller
-   rejects; an SMT-enabled caller can establish entailment as described below.
+3. For a concrete producer with a deficit, ask whether the producer's predicates entail the
+   consumer's, as described below.
 
 An unrefined concrete type does not acquire an arbitrary predicate through subtyping. A successful
 semantic proof can establish a required predicate already implied by its type. `Cast` is instead
@@ -2336,8 +2336,7 @@ this prevents an unrelated contradictory binder from proving an otherwise unsupp
 | Post-inference checks | `CheckCtx` supplies lexical and opaque binder types from the tree through `constrain_subtype_in` and `constrain_subtype_under_in`. Recorded `Var` types are trusted; a missing scope entry contributes no assumption rather than a name-resolution error. |
 | Inlining's discharge check | `BinderScope` supplies the `let` and lambda binders enclosing the call, the opaque binders met so far, and the facts of the `match` arms enclosing the call ([Arm facts](#arm-facts)). A loop target or pattern binder contributes no type. An argument that is a path is assumed equal to the parameter's value (`smt::equal_to`), which links the arm facts about the path to the query. |
 | Coalescing | `ResolvingScope` supplies the binders the walk has entered, resolved, and the facts of the `match` arms enclosing the position. A specialization decides both of its pin edges under it. |
-| `NoScope` | Supplies no binder types. Used by probes without a program scope. The query can prove less than one with lexical assumptions. |
-| `SkipSmtScope` | Suppresses the query. `constrain_subtype` uses this structural-only policy. |
+| `NoScope` | Supplies no binder types. Used by `constrain_subtype`, the barrier variables' check, and probes without a program scope. The query can prove less than one with lexical assumptions. |
 
 `ScopeEnv::facts` supplies the scope's facts: `Bool` terms over names the scope binds, each of
 which holds wherever the query runs. A `match` arm's facts are the case
@@ -2348,12 +2347,13 @@ unsupported type provides no usable sort. An unresolved one provides an uninterp
 ([An unsolved variable is an uninterpreted sort](#an-unsolved-variable-is-an-uninterpreted-sort)),
 which carries none of the facts its bounds hold.
 
-An antecedent outside the fragment weakens the query rather than defeating it. Each atom of an lhs
-refinement, of a scope assumption or of a fact that has no encoding becomes a fresh `Bool` constant
-(`Encode::claim`). The constant is universally quantified like every other constant, so an
-entailment proven for every truth value of the atom holds for its actual one. The connectives
-around the atom are still encoded. An unencodable rhs predicate makes the comparison undecidable by
-the encoder, and the comparison falls back to structural rejection.
+An atom outside the fragment weakens the query rather than defeating it. Each atom of an lhs
+refinement, of a scope assumption, of a fact or of an rhs refinement that has no encoding becomes a
+`Bool` constant (`Encode::claim`), one per term about one subject. The constant is universally
+quantified like every other constant, so an entailment proven for every truth value of the atom
+holds for its actual one. The connectives around the atom are still encoded. A model of a query
+whose rhs holds such a constant is no counterexample, so that query answers `SmtError::Encoding`,
+and the comparison falls back to structural rejection.
 
 ##### The set is the representation, not just the reading
 
@@ -3813,7 +3813,7 @@ So the edge relates the bases, `𝑏 <: 𝑇`, and is kept as written: a **guard
 the guard `𝑞` beside it, which reads in the holder's frame, under the holder-side morphism. Each
 lower bound `𝐿` of `𝑏`, already recorded or arriving later, is checked as `{𝐿 | 𝑞} <: {𝑇 | 𝑝}`,
 the two views of `𝑏` bridged as an ordinary bound's are (`close_guarded`). A concrete `𝐿` meets
-the deficit rule for a concrete base: structural matching, then the caller's SMT policy. A
+the deficit rule for a concrete base: structural matching, then the entailment query. A
 variable `𝐿` takes the same guarded bound. A guarded bound already recorded on a variable is not
 recorded again, which ends the walk on a cyclic bound graph.
 

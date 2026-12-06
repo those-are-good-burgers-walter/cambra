@@ -128,8 +128,10 @@ theorem subtypeTags_iff (b : List (FieldKey × Ty)) :
               fun k u hm => hsome k u (List.mem_cons_of_mem _ hm),
               fun k u0 u1 hm hl => hsub k u0 u1 (List.mem_cons_of_mem _ hm) hl⟩
 
-/-- **Soundness**: an accepting run of the checker is a derivation. -/
-theorem subtyping_of_subtypeCheck (hask : T.Decides ask) :
+/-- **Soundness**: an accepting run of the checker is a derivation. It needs only that each `true`
+the checker is told is an entailment of the theory (`Theory.Answers`): a refusal never makes the
+checker accept. -/
+theorem subtyping_of_subtypeCheck (hask : T.Answers ask) :
     ∀ (lhs rhs : Ty),
       subtypeCheck ask lhs rhs = true → Subtyping T lhs rhs
   | lhs, rhs, h => by
@@ -226,7 +228,7 @@ theorem subtyping_of_subtypeCheck (hask : T.Decides ask) :
           | cons _ _ => exact .inl (by simp)
         split at h
         · rename_i hrd
-          exact Subtyping.refinedRange rfl rfl hguard hrd ((hask.2 _ _ _ _ hrd).mp h)
+          exact Subtyping.refinedRange rfl rfl hguard hrd (hask.2 _ _ _ _ hrd h)
         · rw [Bool.and_eq_true, Bool.or_eq_true] at h
           obtain ⟨hent, hbase⟩ := h
           have hlt := Ty.peel_sum_lt lhs rhs hne
@@ -234,7 +236,7 @@ theorem subtyping_of_subtypeCheck (hask : T.Decides ask) :
             (subtyping_of_subtypeCheck hask lhs.peel.1 rhs.peel.1 hbase)
           rcases hent with hdef | hent
           · exact Theory.Entails.of_prop (PropEntails_of_deficit_eq_nil (by simpa using hdef))
-          · exact (hask.1 _ _ _).mp hent
+          · exact hask.1 _ _ _ hent
 termination_by lhs rhs _ => sizeOf lhs + sizeOf rhs
 decreasing_by
   all_goals try subst_vars
@@ -339,7 +341,7 @@ theorem subtypeCheck_of_subtyping (hask : T.Decides ask) {lhs rhs : Ty}
 /-- The checker decides exactly the relation. -/
 theorem subtypeCheck_iff_subtyping (hask : T.Decides ask) (lhs rhs : Ty) :
     subtypeCheck ask lhs rhs = true ↔ Subtyping T lhs rhs :=
-  ⟨subtyping_of_subtypeCheck hask lhs rhs, subtypeCheck_of_subtyping hask⟩
+  ⟨subtyping_of_subtypeCheck hask.answers lhs rhs, subtypeCheck_of_subtyping hask⟩
 
 /-- **The concrete subtype relation is decidable** in a theory whose two questions are. -/
 def Subtyping.decide (hask : T.Decides ask) (lhs rhs : Ty) : Decidable (Subtyping T lhs rhs) :=

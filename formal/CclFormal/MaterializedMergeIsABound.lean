@@ -208,7 +208,7 @@ theorem subtypeCheck_attachRefinements {t u : Ty} {p q : List Predicate}
   have hpt : t.peel = (t, []) := Ty.peel_of_not_refined hnrt
   have hpu : u.peel = (u, []) := Ty.peel_of_not_refined hnru
   have hrd : rangeDemand t u = false :=
-    (subtyping_of_subtypeCheck freeAsk_decides t u htu).rangeDemand_eq_false hnrt hnru
+    (subtyping_of_subtypeCheck freeAsk_decides.answers t u htu).rangeDemand_eq_false hnrt hnru
   have hrhs : ∀ y ys, attachRefinements u (some (y :: ys)) = .refined u (y :: ys) := by
     intro y ys
     cases u <;> simp_all [attachRefinements, Ty.isRefined]

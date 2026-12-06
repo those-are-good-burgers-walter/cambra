@@ -195,6 +195,80 @@ def Theory.Decides (T : Theory) (ask : Ask) : Prop :=
   (∀ b H D, ask b none H D = true ↔ T.Entails b H D) ∧
     ∀ b r H D, rangeDemand b r = true → (ask b (some r) H D = true ↔ T.EntailsAt b r H D)
 
+/-- `ask` answers `true` only where `T` entails: the half of `Decides` a check's acceptance rests
+on. -/
+def Theory.Answers (T : Theory) (ask : Ask) : Prop :=
+  (∀ b H D, ask b none H D = true → T.Entails b H D) ∧
+    ∀ b r H D, rangeDemand b r = true → ask b (some r) H D = true → T.EntailsAt b r H D
+
+theorem Theory.Decides.answers {T : Theory} {ask : Ask} (h : T.Decides ask) : T.Answers ask :=
+  ⟨fun b H D => (h.1 b H D).mp, fun b r H D hrd => (h.2 b r H D hrd).mp⟩
+
+/-! ## What every theory's answers share
+
+Three facts hold of any theory's answers, so a table of answers that breaks one is no theory's:
+an entailment survives a narrower base, a stronger held set and a weaker demanded set
+(`Theory.Entails.mono`, `Theory.EntailsAt.mono`); and every theory entails what the free theory
+does (`Theory.entails_of_freeAsk`, below it). -/
+
+/-- Every point of `b'` is a point of `b` in every theory, read off the leaves: the empty range, a
+range inside a wider range or `Int`. -/
+def rangeWithin : Ty → Ty → Bool
+  | .uintRange 0, _ => true
+  | .uintRange m, .uintRange n => decide (m ≤ n)
+  | .uintRange _, .base .int => true
+  | _, _ => false
+
+theorem rangeWithin_sound {T : Theory} {b' b : Ty} (h : rangeWithin b' b = true) (p : T.Point)
+    (hp : T.inBase p b') : T.inBase p b := by
+  cases b' with
+  | uintRange m =>
+      have hb : T.below p m := hp
+      cases m with
+      | zero => exact absurd hb (T.below_zero p)
+      | succ k =>
+          cases b with
+          | uintRange n => exact T.below_mono hb (of_decide_eq_true (by simpa [rangeWithin] using h))
+          | base x =>
+              cases x with
+              | int => exact T.below_int hb
+              | _ => simp [rangeWithin] at h
+          | _ => simp [rangeWithin] at h
+  | _ => simp [rangeWithin] at h
+
+/-- Every point of `b'` is a point of `b` in every theory: the two are one base, `b` is no leaf,
+which every point is in, or the leaves nest (`rangeWithin`). -/
+def baseWithin (b' b : Ty) : Bool :=
+  b' == b || !b.isLeaf || rangeWithin b' b
+
+theorem baseWithin_sound {T : Theory} {b' b : Ty} (h : baseWithin b' b = true) (p : T.Point)
+    (hp : T.inBase p b') : T.inBase p b := by
+  simp only [baseWithin, Bool.or_eq_true, Bool.not_eq_true'] at h
+  rcases h with (h | h) | h
+  · rwa [← (Ty.beq_iff b' b).mp h]
+  · exact Theory.inBase_of_not_leaf h p
+  · exact rangeWithin_sound h p hp
+
+namespace Theory
+
+variable {T : Theory}
+
+/-- An entailment survives a narrower base, a stronger held set and a weaker demanded set. -/
+theorem Entails.mono {b b' : Ty} {H H' D D' : List Predicate} (h : T.Entails b H D)
+    (hb : ∀ p, T.inBase p b' → T.inBase p b) (hH : PropEntails H' H) (hD : PropEntails D D') :
+    T.Entails b' H' D' :=
+  fun p hp hH' => hD _ (h p (hb p hp) (hH _ hH'))
+
+/-- The same, with the range the values are put in held fixed. -/
+theorem EntailsAt.mono {b b' r : Ty} {H H' D D' : List Predicate} (h : T.EntailsAt b r H D)
+    (hb : ∀ p, T.inBase p b' → T.inBase p b) (hH : PropEntails H' H) (hD : PropEntails D D') :
+    T.EntailsAt b' r H' D' :=
+  fun p hp hH' =>
+    let ⟨hr, hd⟩ := h p (hb p hp) (hH _ hH')
+    ⟨hr, hD _ hd⟩
+
+end Theory
+
 /-! ## The free theory -/
 
 /-- The theory that assigns atoms freely: a point is an assignment beside an optional integer. A
@@ -345,5 +419,10 @@ theorem Theory.EntailsAt.of_free {T : Theory} {b r : Ty} {H D : List Predicate}
   refine ⟨?_, hD⟩
   match b, r, hrd, hr with
   | .base .int, .uintRange _, _, hr | .uintRange _, .uintRange _, _, hr => exact ⟨hi, hr.2⟩
+
+/-- Every theory entails what the free theory does (`Theory.Entails.of_free`). -/
+theorem Theory.entails_of_freeAsk {T : Theory} {b : Ty} {H D : List Predicate}
+    (h : freeAsk b none H D = true) : T.Entails b H D :=
+  Theory.Entails.of_free ((freeAsk_decides.1 b H D).mp h)
 
 end CclFormal

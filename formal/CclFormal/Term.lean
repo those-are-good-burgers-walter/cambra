@@ -44,8 +44,8 @@ corollaries (refinement soundness, case-binder preservation) live in `WellTypedT
   the `castV` step validates.
 - **Typing is relative to a theory.** `HasTy Th` subsumes along `Subtyping Th`. Progress and
   preservation hold in every theory; refinement soundness holds in every theory with a reading of
-  the values (`Theory.ValueReading`), whose point for a value holds an atom exactly when the atom
-  evaluates to `true` on it. Evaluation reads `and` and `or` as Kleene's connectives, so a
+  the values (`Theory.ValueReading`), whose point for a value holds an element-only atom exactly
+  when the atom evaluates to `true` on it. Evaluation reads `and` and `or` as Kleene's connectives, so a
   connective is decided by either side that decides it, and agrees with the propositional reading
   entailment uses (`Predicate.holds_eval`).
 
@@ -152,29 +152,30 @@ interpreted vocabulary, or a shape mismatch, yields `none` — mirroring that th
 only
 a fixed `BinOpKind` vocabulary. -/
 
-/-- Evaluate a predicate against the value bound to `__elem`. Returns the
-literal result, or `none` where the fragment does not interpret. -/
-def Predicate.eval (v : Term) : Predicate → Option Lit
+/-- Values for the references a predicate makes outside itself: a free name (`.var`) or an
+enclosing function's binder (`.piBound`), each read at the predicate that spells it. -/
+abbrev Env := Predicate → Option Lit
+
+/-- Evaluate a predicate against the value bound to `__elem`, reading each outside reference in
+`env`. Returns the literal result, or `none` where the fragment does not interpret. -/
+def Predicate.evalIn (env : Env) (v : Term) : Predicate → Option Lit
   | .elem =>
       match v with
       | .lit l => some l
       | _ => none
-  -- A reference to an enclosing binder — free name or index — denotes the
-  -- frame's parameter, which element-wise evaluation does not hold: the
-  -- discharge that supplies it happens before a predicate is evaluated.
-  | .var _ => none
-  | .piBound _ => none
+  | .var x => env (.var x)
+  | .piBound k => env (.piBound k)
   | .litInt n => some (.int n)
   | .litBool b => some (.bool b)
   | .litStr s => some (.str s)
   | .litUnit => some .unit
   | .unop op a =>
-      match op, Predicate.eval v a with
+      match op, Predicate.evalIn env v a with
       | "not", some (.bool b) => some (.bool !b)
       | "neg", some (.int n) => some (.int (-n))
       | _, _ => none
   | .binop op a b =>
-      match op, Predicate.eval v a, Predicate.eval v b with
+      match op, Predicate.evalIn env v a, Predicate.evalIn env v b with
       | "eq", some x, some y => some (.bool (x = y))
       | "ne", some x, some y => some (.bool (x ≠ y))
       | "lt", some (.int x), some (.int y) => some (.bool (x < y))
@@ -195,7 +196,7 @@ def Predicate.eval (v : Term) : Predicate → Option Lit
       | "or", some (.bool false), some (.bool false) => some (.bool false)
       | _, _, _ => none
   | .proj a _k =>
-      match Predicate.eval v a with
+      match Predicate.evalIn env v a with
       | _ => none  -- literal results carry no fields; projection needs the
                    -- structured-value extension
   | .app _ _ => none
@@ -208,38 +209,16 @@ def Predicate.eval (v : Term) : Predicate → Option Lit
   -- evaluation has no value for.
   | .cast _ _ => none
 
+/-- Evaluation on a value alone. A reference to an enclosing binder, free name or index, denotes
+the frame's parameter, which element-wise evaluation does not hold: the discharge that supplies it
+happens before a predicate is evaluated. -/
+def Predicate.eval (v : Term) : Predicate → Option Lit :=
+  Predicate.evalIn (fun _ => none) v
+
 /-- Every refinement of a set holds on `v`. -/
 def Term.refinementsHold (refinements : List Predicate) (v : Term) : Bool :=
   refinements.all fun p => Predicate.eval v p == some (.bool true)
 
-/-- Evaluation is the propositional reading under the assignment that evaluation gives the atoms:
-a predicate evaluates to `true` exactly when it holds there. -/
-theorem Predicate.holds_eval {v : Term} {f : Predicate → Bool}
-    (hf : ∀ q, f q = (Predicate.eval v q == some (.bool true))) :
-    (q : Predicate) → q.holds f = (Predicate.eval v q == some (.bool true))
-  | .binop op a b => by
-      have ha := Predicate.holds_eval hf a
-      have hb := Predicate.holds_eval hf b
-      unfold Predicate.holds
-      by_cases hand : op = "and"
-      · subst hand
-        rw [if_pos rfl, ha, hb]
-        simp only [Predicate.eval]
-        generalize Predicate.eval v a = x
-        generalize Predicate.eval v b = y
-        rcases x with _ | ⟨_ | ⟨_ | _⟩ | _ | _⟩ <;> rcases y with _ | ⟨_ | ⟨_ | _⟩ | _ | _⟩ <;> rfl
-      · rw [if_neg hand]
-        by_cases hor : op = "or"
-        · subst hor
-          rw [if_pos rfl, ha, hb]
-          simp only [Predicate.eval]
-          generalize Predicate.eval v a = x
-          generalize Predicate.eval v b = y
-          rcases x with _ | ⟨_ | ⟨_ | _⟩ | _ | _⟩ <;> rcases y with _ | ⟨_ | ⟨_ | _⟩ | _ | _⟩ <;> rfl
-        · rw [if_neg hor]
-          exact hf _
-  | .elem | .var _ | .piBound _ | .litInt _ | .litBool _ | .litStr _ | .litUnit | .unop _ _
-  | .proj _ _ | .app _ _ | .lam _ | .boundVar _ | .cast _ _ => hf _
 
 /-! ## The call-by-value small-step relation -/
 
@@ -304,6 +283,55 @@ def Predicate.elemOnly : Predicate → Bool
   | .lam _ => false
   | .boundVar _ => false
   | .cast _ _ => false
+
+/-- Evaluation is the propositional reading under the assignment that evaluation gives the atoms,
+on any class of predicates that holds the operands of its `and`s and `or`s: a predicate of the
+class evaluates to `true` exactly when it holds there. -/
+theorem Predicate.holds_evalIn_on {env : Env} {v : Term} {f : Predicate → Bool}
+    (S : Predicate → Bool)
+    (hS : ∀ op a b, S (.binop op a b) = true → S a = true ∧ S b = true)
+    (hf : ∀ q, S q = true → f q = (Predicate.evalIn env v q == some (.bool true))) :
+    (q : Predicate) → S q = true →
+      q.holds f = (Predicate.evalIn env v q == some (.bool true))
+  | .binop op a b, hq => by
+      have hab := hS op a b hq
+      have ha := Predicate.holds_evalIn_on S hS hf a hab.1
+      have hb := Predicate.holds_evalIn_on S hS hf b hab.2
+      unfold Predicate.holds
+      by_cases hand : op = "and"
+      · subst hand
+        rw [if_pos rfl, ha, hb]
+        simp only [Predicate.evalIn]
+        generalize Predicate.evalIn env v a = x
+        generalize Predicate.evalIn env v b = y
+        rcases x with _ | ⟨_ | ⟨_ | _⟩ | _ | _⟩ <;> rcases y with _ | ⟨_ | ⟨_ | _⟩ | _ | _⟩ <;> rfl
+      · rw [if_neg hand]
+        by_cases hor : op = "or"
+        · subst hor
+          rw [if_pos rfl, ha, hb]
+          simp only [Predicate.evalIn]
+          generalize Predicate.evalIn env v a = x
+          generalize Predicate.evalIn env v b = y
+          rcases x with _ | ⟨_ | ⟨_ | _⟩ | _ | _⟩ <;> rcases y with _ | ⟨_ | ⟨_ | _⟩ | _ | _⟩ <;> rfl
+        · rw [if_neg hor]
+          exact hf _ hq
+  | .elem, hq | .var _, hq | .piBound _, hq | .litInt _, hq | .litBool _, hq | .litStr _, hq
+  | .litUnit, hq | .unop _ _, hq | .proj _ _, hq | .app _ _, hq | .lam _, hq | .boundVar _, hq
+  | .cast _ _, hq => hf _ hq
+
+/-- `Predicate.holds_evalIn_on` over the element-only predicates. -/
+theorem Predicate.holds_evalIn {env : Env} {v : Term} {f : Predicate → Bool}
+    (hf : ∀ q, q.elemOnly = true → f q = (Predicate.evalIn env v q == some (.bool true)))
+    (q : Predicate) (hq : q.elemOnly = true) :
+    q.holds f = (Predicate.evalIn env v q == some (.bool true)) :=
+  Predicate.holds_evalIn_on Predicate.elemOnly
+    (fun _ _ _ h => by simpa [Predicate.elemOnly] using h) hf q hq
+
+theorem Predicate.holds_eval {v : Term} {f : Predicate → Bool}
+    (hf : ∀ q, q.elemOnly = true → f q = (Predicate.eval v q == some (.bool true)))
+    (q : Predicate) (hq : q.elemOnly = true) :
+    q.holds f = (Predicate.eval v q == some (.bool true)) :=
+  Predicate.holds_evalIn (env := fun _ => none) hf q hq
 
 /-- The types the term fragment covers, hereditarily: **every refinement
 predicate is `Predicate.elemOnly`**, the non-dependent fragment. Off it, a refinement references an
@@ -391,22 +419,29 @@ inductive HasTy (Th : Theory) : List Ty → Term → Ty → Prop
 /-! ## Reading values in a theory -/
 
 /-- A reading of the term fragment's values in a theory `Th`: a point for each value, which reads
-every predicate as `Predicate.eval` does, and which a literal's own type holds. Refinement soundness
-holds in every theory with a reading (`refinement_soundness`). Without one a theory may entail what
-no value satisfies: a theory with no points entails every refinement. -/
+every element-only predicate as `Predicate.eval` does, and which a literal's own type holds. The
+term fragment's refinements are element-only (`Ty.TermFragment`), so what a point makes of a free
+name is its own. Refinement soundness holds in every theory with a reading
+(`refinement_soundness`). Without one a theory may entail what no value satisfies: a theory with no
+points entails every refinement. -/
 structure Theory.ValueReading (Th : Theory) where
   pt : Term → Th.Point
-  atom_eval : ∀ v, v.IsVal → ∀ q, Th.atom (pt v) q = (Predicate.eval v q == some (.bool true))
+  atom_eval : ∀ v, v.IsVal → ∀ q, q.elemOnly = true →
+    Th.atom (pt v) q = (Predicate.eval v q == some (.bool true))
   lit_base : ∀ l, Th.inBase (pt (.lit l)) l.ty
 
-/-- A reading's point holds exactly the refinements that evaluate to `true` on its value. -/
+/-- A reading's point holds exactly the element-only refinements that evaluate to `true` on its
+value. -/
 theorem Theory.ValueReading.allHold_eq {Th : Theory} (R : Th.ValueReading) {v : Term}
-    (hv : v.IsVal) (ps : List Predicate) :
+    (hv : v.IsVal) {ps : List Predicate} (hps : ∀ q ∈ ps, q.elemOnly = true) :
     Predicate.allHold (Th.atom (R.pt v)) ps = Term.refinementsHold ps v := by
   unfold Predicate.allHold Term.refinementsHold
-  congr 1
-  funext q
-  exact Predicate.holds_eval (R.atom_eval v hv) q
+  induction ps with
+  | nil => rfl
+  | cons q qs ih =>
+      simp only [List.all_cons]
+      rw [Predicate.holds_eval (R.atom_eval v hv) q (hps q (List.mem_cons_self ..)),
+        ih (fun q hq => hps q (List.mem_cons_of_mem _ hq))]
 
 /-- The integer an integer literal holds; `none` for every other term. -/
 def Term.intValue : Term → Option Int
@@ -417,28 +452,34 @@ theorem Term.eq_of_intValue {v : Term} {k : Int} (h : v.intValue = some k) : v =
   match v, h with
   | .lit (.int _), rfl => rfl
 
-/-- At an integer literal, an atom `Predicate.boundAt` reads evaluates to its reading. -/
-theorem Predicate.eval_of_boundAt {k : Int} {b : Bool} :
-    (q : Predicate) → q.boundAt k = some b → Predicate.eval (.lit (.int k)) q = some (.bool b)
+/-- At an integer literal, an atom `Predicate.boundAt` reads evaluates to its reading, in every
+environment. -/
+theorem Predicate.evalIn_of_boundAt {env : Env} {k : Int} {b : Bool} :
+    (q : Predicate) → q.boundAt k = some b →
+      Predicate.evalIn env (.lit (.int k)) q = some (.bool b)
   | .binop op .elem (.litInt n), h => by
       unfold Predicate.boundAt at h
       by_cases hl : op = "lt"
       · subst hl
         simp only [if_true, Option.some.injEq] at h
         subst h
-        simp [Predicate.eval]
+        simp [Predicate.evalIn]
       · by_cases hg : op = "ge"
         · subst hg
           simp only [hl, if_false, if_true, Option.some.injEq] at h
           subst h
-          simp [Predicate.eval]
+          simp [Predicate.evalIn]
         · simp [hl, hg] at h
+
+theorem Predicate.eval_of_boundAt {k : Int} {b : Bool} (q : Predicate)
+    (h : q.boundAt k = some b) : Predicate.eval (.lit (.int k)) q = some (.bool b) :=
+  Predicate.evalIn_of_boundAt q h
 
 /-- The free theory reads every value: the point assigning each atom its evaluation, with the
 value's integer where the value is an integer literal, which the comparison atoms read. -/
 def Theory.free.valueReading : Theory.free.ValueReading where
   pt v := (fun q => Predicate.eval v q == some (.bool true), v.intValue)
-  atom_eval v _ q := by
+  atom_eval v _ q _ := by
     cases h : v.intValue with
     | none => simp [Theory.free]
     | some k =>

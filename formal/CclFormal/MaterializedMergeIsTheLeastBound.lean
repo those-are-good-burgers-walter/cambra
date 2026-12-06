@@ -2068,16 +2068,16 @@ theorem merge_is_least_at_of_concrete (pol : Bool) {a b : CompactTy}
     · obtain ⟨h1, h2⟩ := (Bool.and_eq_true _ _).mp hcond
       have hsub := subtypeCheck_of_subtyping freeAsk_decides
         (merge_is_least_type_neg hga hgb hwu ha hb hm
-          (subtyping_of_subtypeCheck freeAsk_decides _ _ h1)
-          (subtyping_of_subtypeCheck freeAsk_decides _ _ h2))
+          (subtyping_of_subtypeCheck freeAsk_decides.answers _ _ h1)
+          (subtyping_of_subtypeCheck freeAsk_decides.answers _ _ h2))
       simp [hsub]
     · simp [hcond]
   · by_cases hcond : (subtypeCheck freeAsk ta u && subtypeCheck freeAsk tb u) = true
     · obtain ⟨h1, h2⟩ := (Bool.and_eq_true _ _).mp hcond
       have hsub := subtypeCheck_of_subtyping freeAsk_decides
         (merge_is_least_type_pos hga hgb hwu ha hb hm
-          (subtyping_of_subtypeCheck freeAsk_decides _ _ h1)
-          (subtyping_of_subtypeCheck freeAsk_decides _ _ h2))
+          (subtyping_of_subtypeCheck freeAsk_decides.answers _ _ h1)
+          (subtyping_of_subtypeCheck freeAsk_decides.answers _ _ h2))
       simp [hsub]
     · simp [hcond]
 

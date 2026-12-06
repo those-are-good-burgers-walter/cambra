@@ -18,11 +18,13 @@ use cambra::ccl::infer::solver::coalesce::coalesce_position;
 use cambra::ccl::infer::solver::compact::{
     AtomKey, CompactType, CompactTypeKind, KindPin, TupleWidth, compact_type,
 };
-use cambra::ccl::infer::solver::constrain::{SkipSmtScope, admits_resolved};
+use cambra::ccl::infer::solver::constrain::{EntailmentAsked, admits_resolved};
+use cambra::ccl::infer::solver::smt::{NoScope, SmtError};
 use cambra::ccl::infer::solver::{CoalesceError, ConstrainCache, Solver, constrain_subtype};
 use cambra::ccl::{
-    BaseType, BinOpKind, CompareKind, FieldKey, FunKind, Lit, LogicKind, Name, Openness, ProjKey,
-    Refinement, Type, TypeKind, TypedExpr, TypedExprNode, ccl_utils,
+    ArithmeticKind, BaseType, BinOpKind, CompareKind, FieldKey, FunKind, Lit, LogicKind, Name,
+    Openness, ProjKey, Refinement, Type, TypeKind, TypedExpr, TypedExprNode, UnaryOpKind,
+    ccl_utils,
 };
 use type_gen::{Fragment, Rng, edit, env_or, gen_leaf, gen_pred, gen_ty, maybe_kind_var};
 
@@ -34,6 +36,56 @@ fn dep_pred(name: &str) -> Rc<TypedExpr> {
         BinOpKind::Compare(CompareKind::Equals),
         TypedExpr::var(Name::raw(name)),
     ))
+}
+
+/// A predicate the SMT solver decides: comparisons of the element, or of the element plus a small
+/// literal, with a small literal, under `not`, `and` and `or`. The solver proves almost no
+/// entailment between `gen_pred`'s predicates, so these supply the proofs `formal/Main.lean` checks
+/// against the theory of evaluation.
+fn int_pred(rng: &mut Rng, depth: u32) -> TypedExpr {
+    let lit = |rng: &mut Rng| TypedExpr::lit(Lit::int(rng.below(6) as i64 - 1));
+    if depth == 0 || rng.chance(1, 2) {
+        let compare = [
+            CompareKind::Equals,
+            CompareKind::NotEquals,
+            CompareKind::Less,
+            CompareKind::LessOrEq,
+            CompareKind::Greater,
+            CompareKind::GreaterOrEq,
+        ][rng.below(6) as usize];
+        let elem = TypedExpr::var(Name::elem());
+        let left = if rng.chance(1, 4) {
+            TypedExpr::binop(elem, BinOpKind::Arithmetic(ArithmeticKind::Add), lit(rng))
+        } else {
+            elem
+        };
+        return TypedExpr::binop(left, BinOpKind::Compare(compare), lit(rng));
+    }
+    match rng.below(3) {
+        0 => TypedExpr::unary(UnaryOpKind::Not, int_pred(rng, depth - 1)),
+        n => TypedExpr::binop(
+            int_pred(rng, depth - 1),
+            BinOpKind::BoolLogic(if n == 1 {
+                LogicKind::And
+            } else {
+                LogicKind::Or
+            }),
+            int_pred(rng, depth - 1),
+        ),
+    }
+}
+
+/// An integer base pair for [`int_pred`]. `Int` or a range above a narrower range puts a range
+/// demand (`smt_sub_at`) on the pair.
+fn int_base_pair(rng: &mut Rng) -> (Type, Type) {
+    let range = |rng: &mut Rng| Type::UIntRange(1 + rng.below(4));
+    let int = Type::Base(BaseType::Int);
+    match rng.below(4) {
+        0 => (int.clone(), int),
+        1 => (int, range(rng)),
+        2 => (range(rng), int),
+        _ => (range(rng), range(rng)),
+    }
 }
 
 /// Generate a **correlated** pair: both sides are built together, usually
@@ -167,6 +219,25 @@ fn gen_pair(rng: &mut Rng, depth: u32) -> (Type, Type) {
                 Type::Variant(rs, Openness::Closed),
             )
         }
+        _ if rng.chance(1, 2) => {
+            let (mut l, mut r) = int_base_pair(rng);
+            let pl = Rc::new(int_pred(rng, 2));
+            let pr = if rng.chance(1, 3) {
+                Rc::clone(&pl)
+            } else {
+                Rc::new(int_pred(rng, 2))
+            };
+            if rng.chance(3, 4) {
+                l = Type::refined_one(l, Refinement::born(pl));
+            }
+            if rng.chance(3, 4) {
+                r = Type::refined_one(r, Refinement::born(pr));
+            }
+            if rng.chance(1, 4) {
+                l = Type::refined_one(l, Refinement::born(Rc::new(int_pred(rng, 1))));
+            }
+            (l, r)
+        }
         _ => {
             let (bl, br) = gen_pair(rng, depth - 1);
             let pl = gen_pred(rng);
@@ -275,20 +346,28 @@ fn pred_json(e: &TypedExpr, scope: &mut Vec<Name>) -> Option<String> {
         TypedExprNode::Lit(Lit::Bool(b)) => Some(format!(r#"{{"k":"litBool","b":{b}}}"#)),
         TypedExprNode::Lit(Lit::String(s)) => Some(format!(r#"{{"k":"litStr","s":"{s}"}}"#)),
         TypedExprNode::Lit(Lit::Unit) => Some(r#"{"k":"litUnit"}"#.to_string()),
-        // `and` and `or` are the two connectives the model reads (`Predicate.holds`), spelled as
-        // it spells them; they are the two the join's structural entailment reads
-        // (`logic_operands`). `<` and `>=` are spelled `lt` and `ge`, the names the model reads as
-        // comparisons of the element with an integer (`Predicate.boundAt`) and builds a widened
-        // range's bound from (`rangeBound`, mirroring `range_bound`). Every other operation is an
-        // atom on both sides, compared by its spelling.
+        // `and` and `or` are the two connectives the model reads (`Predicate.holds`); they are
+        // the two the join's structural entailment reads (`logic_operands`). Every other operation
+        // is an atom on both sides, compared by its spelling. The operations the model evaluates
+        // (`Predicate.evalIn`) are spelled as it spells them, and every other one by its `Debug`
+        // form, which keeps each `^` sibling an atom of its own. Of these, `lt` and `ge` are the
+        // comparisons the model reads at an integer (`Predicate.boundAt`) and builds a widened
+        // range's bound from (`rangeBound`, mirroring `range_bound`).
         TypedExprNode::BinOp {
             left, op, right, ..
         } => {
             let op = match op {
                 BinOpKind::BoolLogic(LogicKind::And) => "and".to_string(),
                 BinOpKind::BoolLogic(LogicKind::Or) => "or".to_string(),
+                BinOpKind::Compare(CompareKind::Equals) => "eq".to_string(),
+                BinOpKind::Compare(CompareKind::NotEquals) => "ne".to_string(),
                 BinOpKind::Compare(CompareKind::Less) => "lt".to_string(),
+                BinOpKind::Compare(CompareKind::LessOrEq) => "le".to_string(),
+                BinOpKind::Compare(CompareKind::Greater) => "gt".to_string(),
                 BinOpKind::Compare(CompareKind::GreaterOrEq) => "ge".to_string(),
+                BinOpKind::Arithmetic(ArithmeticKind::Add) => "add".to_string(),
+                BinOpKind::Arithmetic(ArithmeticKind::Sub) => "sub".to_string(),
+                BinOpKind::Arithmetic(ArithmeticKind::Mul) => "mul".to_string(),
                 op => format!("{op:?}"),
             };
             Some(format!(
@@ -297,10 +376,17 @@ fn pred_json(e: &TypedExpr, scope: &mut Vec<Name>) -> Option<String> {
                 pred_json(right, scope)?
             ))
         }
-        TypedExprNode::UnaryOp(op, inner, _) => Some(format!(
-            r#"{{"k":"unop","op":"{op:?}","a":{}}}"#,
-            pred_json(inner, scope)?
-        )),
+        TypedExprNode::UnaryOp(op, inner, _) => {
+            let op = match op {
+                UnaryOpKind::Not => "not".to_string(),
+                UnaryOpKind::Neg => "neg".to_string(),
+                op => format!("{op:?}"),
+            };
+            Some(format!(
+                r#"{{"k":"unop","op":"{op}","a":{}}}"#,
+                pred_json(inner, scope)?
+            ))
+        }
         // Field and index access is an `Apply` of a `Proj` morphism, and the
         // model carries it as one node (`Predicate.proj`); a general `Apply` is
         // `Predicate.app`. Splitting on the function's shape is what keeps the two
@@ -527,6 +613,52 @@ fn dump_case(path: &std::path::Path, case: &str) {
 fn write_dump_case(writer: &mut impl Write, path: &std::path::Path, case: &str) {
     writeln!(writer, "{case}")
         .unwrap_or_else(|err| panic!("cannot write CAMBRA_DIFF_DUMP {}: {err}", path.display()));
+}
+
+/// Serialize the entailment questions a driver's Rust run asked the SMT solver
+/// ([`EntailmentAsked`]), with the answers, for the model's `ask` (`formal/Main.lean`). The model
+/// asks its theory where the Rust asks the solver, so the table is the theory the two runs
+/// share: each question the model asks is looked up here, by its base and its two sets read as
+/// sets.
+///
+/// A question the solver left undecided, with no encoding or an `unknown`, is refused, which is
+/// how the edge reads it. A failed exchange panics: it ends the thread's solver, and every later
+/// question would read as refused.
+fn asked_json(asked: &[EntailmentAsked]) -> String {
+    let set = |refinements: &[Refinement]| {
+        refinements
+            .iter()
+            .map(|r| {
+                pred_json(&r.predicate, &mut Vec::new()).unwrap_or_else(|| {
+                    panic!("an asked refinement outside the predicate wire schema: {r:?}")
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let ty = |t: &Type| {
+        ty_json(t)
+            .unwrap_or_else(|| panic!("an asked base outside the concrete wire schema: {t:?}"))
+    };
+    let entries: Vec<String> = asked
+        .iter()
+        .map(|a| {
+            let proven = match &a.answer {
+                Ok(proven) => *proven,
+                Err(SmtError::Encoding { .. } | SmtError::SolverReportedUnknown) => false,
+                Err(failed) => panic!("the SMT solver failed on {a:?}: {failed}"),
+            };
+            format!(
+                r#"{{"base":{},"target":{},"held":[{}],"demanded":[{}],"proven":{}}}"#,
+                ty(&a.base),
+                a.target.as_ref().map_or_else(|| "null".to_string(), ty),
+                set(&a.held),
+                set(&a.demanded),
+                proven
+            )
+        })
+        .collect();
+    format!("[{}]", entries.join(","))
 }
 
 /// Serialize an atom into the merge model's `Atom` schema. `None` for
@@ -902,6 +1034,7 @@ fn gen_type_kind(rng: &mut Rng) -> TypeKind {
 
 fn admits_cases(seed: u64, n: usize) -> (Vec<String>, usize) {
     let solver = &mut Solver::new();
+    solver.record_entailments();
     let mut rng = Rng::new(seed);
     let mut cases = Vec::with_capacity(n);
     let mut admitted = 0usize;
@@ -926,13 +1059,11 @@ fn admits_cases(seed: u64, n: usize) -> (Vec<String>, usize) {
                 cases.len()
             );
         };
-        // Under `SkipSmtScope`, as `constrain_subtype` runs the subtyping differential: a
-        // refinement demand the structure leaves unsupplied is refused, which is what the
-        // model's refusing `ask` answers (`formal/Main.lean`).
-        let got = admits_resolved(solver, &ty, &kind, &[], &SkipSmtScope);
+        let got = admits_resolved(solver, &ty, &kind, &[], &NoScope);
         admitted += usize::from(got);
+        let asked = asked_json(&solver.take_entailments());
         cases.push(format!(
-            r#"{{"op":"admits","kind":{k},"ty":{t},"got":{got}}}"#
+            r#"{{"op":"admits","kind":{k},"ty":{t},"got":{got},"asked":{asked}}}"#
         ));
     }
     (cases, admitted)
@@ -1163,6 +1294,7 @@ fn differential_concrete_subtype_vs_lean_model() {
     let n: usize = env_or("CAMBRA_DIFF_N", 4000);
 
     let solver = &mut Solver::new();
+    solver.record_entailments();
     let mut rng = Rng::new(seed);
     let mut cases = Vec::with_capacity(n);
     while cases.len() < n {
@@ -1185,15 +1317,14 @@ fn differential_concrete_subtype_vs_lean_model() {
         let (Some(lj), Some(rj)) = (ty_json(&lhs), ty_json(&rhs)) else {
             panic!("generator produced a type outside the concrete wire schema: {lhs:?} / {rhs:?}");
         };
-        if let Some(path) = std::env::var_os("CAMBRA_DIFF_DUMP") {
-            dump_case(
-                std::path::Path::new(&path),
-                &format!(r#"{{"op":"sub","lhs":{lj},"rhs":{rj}}}"#),
-            );
-        }
         let mut cache = ConstrainCache::new();
         let rust = constrain_subtype(solver, &lhs, &rhs, &mut cache).is_ok();
-        cases.push((format!(r#"{{"op":"sub","lhs":{lj},"rhs":{rj}}}"#), rust));
+        let asked = asked_json(&solver.take_entailments());
+        let line = format!(r#"{{"op":"sub","lhs":{lj},"rhs":{rj},"asked":{asked}}}"#);
+        if let Some(path) = std::env::var_os("CAMBRA_DIFF_DUMP") {
+            dump_case(std::path::Path::new(&path), &line);
+        }
+        cases.push((line, rust));
     }
 
     let lines: Vec<String> = cases.iter().map(|(line, _)| line.clone()).collect();

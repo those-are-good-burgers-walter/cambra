@@ -1,5 +1,6 @@
 import CclFormal.MaterializedMergeIsTheLeastBound
 import CclFormal.WellTypedTermsAreSafe
+import CclFormal.EvaluationTheory
 import CclFormal.SigmaIsTheElementwiseReading
 import CclFormal.TypeKindIsALattice
 import CclFormal.TypeKindMerge
@@ -148,3 +149,15 @@ no case analysis that reaches for it. -/
 /-- info: 'CclFormal.refinement_soundness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms CclFormal.refinement_soundness
+
+/-- info: 'CclFormal.refinement_soundness_in_evaluation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms CclFormal.refinement_soundness_in_evaluation
+
+/-- info: 'CclFormal.refutes_entails' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CclFormal.refutes_entails
+
+/-- info: 'CclFormal.refutes_entailsAt' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms CclFormal.refutes_entailsAt

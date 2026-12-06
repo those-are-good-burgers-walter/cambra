@@ -300,38 +300,46 @@ theorem IsVal.subst {v : Term} (hv : v.IsVal) (k : Nat) (u : Term) :
 
 /-- Predicate evaluation reads a value only through its literal shape, and
 shifting never changes that shape. -/
-theorem eval_shift {v : Term} (c : Nat) : (p : Predicate) →
-    Predicate.eval (v.shift c) p = Predicate.eval v p
+theorem evalIn_shift {env : Env} {v : Term} (c : Nat) : (p : Predicate) →
+    Predicate.evalIn env (v.shift c) p = Predicate.evalIn env v p
   | .elem => by
       cases v with
-      | var n => by_cases h : n < c <;> simp [h, Predicate.eval]
-      | lit l => simp [Predicate.eval]
-      | lam dom body => simp [Predicate.eval]
-      | app f a => simp [Predicate.eval]
-      | letE b body => simp [Predicate.eval]
-      | tuple es => simp [Predicate.eval]
-      | proj e i => simp [Predicate.eval]
-      | variant tag e => simp [Predicate.eval]
-      | caseE sc arms => simp [Predicate.eval]
-      | cast cl e => simp [Predicate.eval]
-  | .unop _ a => by simp [Predicate.eval, eval_shift c a]
-  | .binop _ a b => by simp [Predicate.eval, eval_shift c a, eval_shift c b]
+      | var n => by_cases h : n < c <;> simp [h, Predicate.evalIn]
+      | lit l => simp [Predicate.evalIn]
+      | lam dom body => simp [Predicate.evalIn]
+      | app f a => simp [Predicate.evalIn]
+      | letE b body => simp [Predicate.evalIn]
+      | tuple es => simp [Predicate.evalIn]
+      | proj e i => simp [Predicate.evalIn]
+      | variant tag e => simp [Predicate.evalIn]
+      | caseE sc arms => simp [Predicate.evalIn]
+      | cast cl e => simp [Predicate.evalIn]
+  | .unop _ a => by simp [Predicate.evalIn, evalIn_shift c a]
+  | .binop _ a b => by simp [Predicate.evalIn, evalIn_shift c a, evalIn_shift c b]
   | .proj _ _ | .app _ _ | .var _ | .piBound _ | .litInt _ | .litBool _
-  | .litStr _ | .litUnit | .lam _ | .boundVar _ | .cast _ _ => by simp [Predicate.eval]
+  | .litStr _ | .litUnit | .lam _ | .boundVar _ | .cast _ _ => by simp [Predicate.evalIn]
 termination_by p => sizeOf p
 decreasing_by all_goals (simp_wf; omega)
 
 /-- Same for substitution into a *value*: values have no free variables at
 their literal-observable surface. -/
-theorem eval_subst {v : Term} (hv : v.IsVal) (k : Nat) (u : Term) : (p : Predicate) →
-    Predicate.eval (Term.subst k u v) p = Predicate.eval v p
-  | .elem => by cases hv <;> simp [Predicate.eval]
-  | .unop _ a => by simp [Predicate.eval, eval_subst hv k u a]
-  | .binop _ a b => by simp [Predicate.eval, eval_subst hv k u a, eval_subst hv k u b]
+theorem evalIn_subst {env : Env} {v : Term} (hv : v.IsVal) (k : Nat) (u : Term) :
+    (p : Predicate) → Predicate.evalIn env (Term.subst k u v) p = Predicate.evalIn env v p
+  | .elem => by cases hv <;> simp [Predicate.evalIn]
+  | .unop _ a => by simp [Predicate.evalIn, evalIn_subst hv k u a]
+  | .binop _ a b => by simp [Predicate.evalIn, evalIn_subst hv k u a, evalIn_subst hv k u b]
   | .proj _ _ | .app _ _ | .var _ | .piBound _ | .litInt _ | .litBool _
-  | .litStr _ | .litUnit | .lam _ | .boundVar _ | .cast _ _ => by simp [Predicate.eval]
+  | .litStr _ | .litUnit | .lam _ | .boundVar _ | .cast _ _ => by simp [Predicate.evalIn]
 termination_by p => sizeOf p
 decreasing_by all_goals (simp_wf; omega)
+
+theorem eval_shift {v : Term} (c : Nat) (p : Predicate) :
+    Predicate.eval (v.shift c) p = Predicate.eval v p :=
+  evalIn_shift c p
+
+theorem eval_subst {v : Term} (hv : v.IsVal) (k : Nat) (u : Term) (p : Predicate) :
+    Predicate.eval (Term.subst k u v) p = Predicate.eval v p :=
+  evalIn_subst hv k u p
 
 theorem refinementsHold_shift {v : Term} {refinements : List Predicate} (c : Nat) :
     Term.refinementsHold refinements (v.shift c) = Term.refinementsHold refinements v := by
@@ -983,11 +991,12 @@ theorem preservation_star {Γ : List Ty} {e e' : Term}
   | head hstep _ ih => exact fun h => ih (preservation hΓ h hstep)
 
 /-- A value is in the base it is typed at, at its point in a reading, and its ascribed refinements
-all evaluate true on it: `lit` supplies the base, `refineV` supplies refinements checked, `sub`
-entails the supertype's at the point, and no other rule types a value at a refined type. -/
+all hold there: `lit` supplies the base, `refineV` supplies refinements checked, `sub` entails the
+supertype's at the point, and no other rule types a value at a refined type. -/
 theorem HasTy.value_refinements (R : Th.ValueReading) {Γ : List Ty} {v : Term} {W : Ty}
     (h : HasTy Th Γ v W) :
-    v.IsVal → Th.inBase (R.pt v) W.peel.1 ∧ Term.refinementsHold W.peel.2 v = true := by
+    v.IsVal → Th.inBase (R.pt v) W.peel.1 ∧
+      Predicate.allHold (Th.atom (R.pt v)) W.peel.2 = true := by
   induction h with
   | lit l =>
       intro _
@@ -1002,16 +1011,15 @@ theorem HasTy.value_refinements (R : Th.ValueReading) {Γ : List Ty} {v : Term} 
   | variant _ _ _ _ => intro _; exact ⟨trivial, rfl⟩
   | caseE _ _ _ _ _ _ => intro hv; cases hv
   | cast _ _ _ _ _ => intro hv; cases hv
-  | refineV _ _ hch _ _ _ ih =>
+  | refineV _ _ hch _ helem _ ih =>
       intro hv
       obtain ⟨hbase, hrest⟩ := ih hv
       refine ⟨hbase, ?_⟩
-      simp only [Ty.peel, Term.refinementsHold, List.all_append, Bool.and_eq_true] at hch hrest ⊢
-      exact ⟨hch, hrest⟩
+      simp only [Ty.peel, Predicate.allHold_append, Bool.and_eq_true] at hrest ⊢
+      exact ⟨(R.allHold_eq hv helem).trans hch, hrest⟩
   | @sub Γ' e S W' _ hsub _ ih =>
       intro hv
       obtain ⟨hbase, hrest⟩ := ih hv
-      rw [← R.allHold_eq hv] at hrest ⊢
       rcases subtyping_peel_inv hsub with ⟨hent, hb⟩ | ⟨_, hent⟩
       · exact ⟨hb.inBase_mono (Ty.peel_fst_not_refined _) (Ty.peel_fst_not_refined _) hbase,
           hent _ hbase hrest⟩
@@ -1026,6 +1034,8 @@ theorem refinement_soundness (R : Th.ValueReading) {e v : Term} {T : Ty}
     (hv : v.IsVal) : Term.refinementsHold refinements v = true := by
   have hty := preservation_star hs (by simp) h
   have hcl := (hty.value_refinements R hv).2
+  have helem := (hasTy_fragment h (by simp)).peel_refinements
+  rw [R.allHold_eq hv helem] at hcl
   simp only [Ty.peel, Term.refinementsHold, List.all_append, Bool.and_eq_true] at hcl ⊢
   exact hcl.1
 

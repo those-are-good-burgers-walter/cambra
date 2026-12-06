@@ -31,7 +31,7 @@ use crate::ccl::{
 };
 
 use super::barrier::EdgeReport;
-use super::smt::{ScopeEnv, SmtError};
+use super::smt::{NoScope, ScopeEnv, SmtError};
 use super::traits::{
     Trait, link_barrier_watches, link_watches, notify_barrier_lower, notify_lower, notify_upper,
 };
@@ -562,24 +562,6 @@ impl ExtrudeCache {
     }
 }
 
-/// The empty scope that also suppresses the deficit rule's semantic fallback, so a
-/// refinement deficit under it is decided structurally.
-///
-/// Caller policy rather than a lexical environment — see
-/// [`ScopeEnv::is_skip_smt`](super::smt::ScopeEnv::is_skip_smt), which names the
-/// argument this wants to be instead. [`NoScope`](super::smt::NoScope) is the other
-/// empty scope and differs only in letting the query run.
-pub struct SkipSmtScope;
-
-impl ScopeEnv for SkipSmtScope {
-    fn binder_type(&self, _solver: &mut Solver, _name: &Name) -> Option<Type> {
-        None
-    }
-    fn is_skip_smt(&self) -> bool {
-        true
-    }
-}
-
 /// `outer` with the earlier components of a dependent tuple bound at the types the value's
 /// components have, so a later component's refinement reads them as the value's own: `(1, 5)`
 /// meets `{(a: Int), (b: {Int where _ >= a})}` with `a` at `{Int where _ == 1}`.
@@ -623,9 +605,6 @@ impl ScopeEnv for ComponentScope<'_> {
             .map(|(_, t)| t.clone())
             .or_else(|| self.outer.binder_type(solver, name))
     }
-    fn is_skip_smt(&self) -> bool {
-        self.outer.is_skip_smt()
-    }
 }
 
 /// Constrain `lhs <: rhs`, mutating variable bounds in place.
@@ -634,18 +613,17 @@ impl ScopeEnv for ComponentScope<'_> {
 /// the top of each constraint emission and reuse it for the recursive
 /// subtyping the rule fires.
 ///
-/// Supplies [`SkipSmtScope`]: no scope to resolve a refinement's free names
-/// against, and no query raised either. A caller holding the lexical scope uses
-/// [`constrain_subtype_in`], or [`constrain_subtype_under_in`] where the two sides
-/// are parts of a type it has taken apart; a caller holding none that still wants
-/// the fallback passes [`NoScope`](super::smt::NoScope) to either.
+/// Supplies [`NoScope`]: no scope to resolve a refinement's free names against, so a
+/// refinement deficit's query assumes nothing about them. A caller holding the lexical
+/// scope uses [`constrain_subtype_in`], or [`constrain_subtype_under_in`] where the two
+/// sides are parts of a type it has taken apart.
 pub fn constrain_subtype(
     solver: &mut Solver,
     lhs: &Type,
     rhs: &Type,
     cache: &mut ConstrainCache,
 ) -> Result<(), ConstrainError> {
-    constrain_subtype_in(solver, lhs, rhs, cache, &SkipSmtScope)
+    constrain_subtype_in(solver, lhs, rhs, cache, &NoScope)
 }
 
 /// [`constrain_subtype`] with the lexical scope the edge is drawn in.
@@ -653,9 +631,8 @@ pub fn constrain_subtype(
 /// The scope reaches exactly one rule: the refinement deficit's semantic
 /// fallback, where `Γ ⊢ ⋀S₁ ⇒ ⋀S₂` is decided against what the scope knows
 /// about the free names the two sides' predicates mention (see
-/// [`smt_sub`](super::smt::smt_sub)). A caller with no scope — a probe over
-/// types built outside any program — passes [`NoScope`](super::smt::NoScope), which
-/// only weakens what the fallback can prove.
+/// [`smt_sub`](super::smt::smt_sub)). A caller with no scope uses
+/// [`constrain_subtype`].
 pub fn constrain_subtype_in(
     solver: &mut Solver,
     lhs: &Type,
@@ -745,7 +722,7 @@ pub(super) fn constrain_opaque_upper(
         &bound.self_subst,
         &bound.ty_subst,
         cache,
-        &SkipSmtScope,
+        &NoScope,
     );
     if let Some(report) = &upper.report {
         cache.stamp_recorded(solver, report);
@@ -761,7 +738,7 @@ pub(super) fn constrain_opaque_upper(
 /// (`src/ccl/design/type-inference.md`, "The witness context").
 ///
 /// `scope` is the lexical environment the deficit rule's semantic fallback reads, exactly
-/// as in [`constrain_subtype_in`]; [`NoScope`](super::smt::NoScope) leaves the query
+/// as in [`constrain_subtype_in`]; [`NoScope`] leaves the query
 /// running with nothing assumed about the names its predicates mention.
 pub fn constrain_subtype_under_in(
     solver: &mut Solver,
@@ -3284,38 +3261,76 @@ fn constrain_refined(
             .chain(guard.iter().cloned())
             .collect();
         record_guarded_upper(solver, lv, &guard, rhs, sl, sr, cache, scope)
-    } else if scope.is_skip_smt() {
-        Err(mismatch(solver, lhs, rhs, sl, sr))
     } else if range_demand {
         // Both bases are leaves, so the entailment is the whole edge.
-        let proven = super::smt::smt_sub_at(
+        let answer = super::smt::smt_sub_at(
             solver,
             lbase,
             rbase,
             &lrefs_in_ambient,
             &rrefs_in_ambient,
             scope,
-        )
-        .or_else(|error| smt_undecided_is_mismatch(solver, error, lhs, rhs, sl, sr))?;
+        );
+        #[cfg(any(test, feature = "test-helpers"))]
+        solver.note_entailment(|| EntailmentAsked {
+            base: lbase.clone(),
+            target: Some(rbase.clone()),
+            held: lhs.refinements().to_vec(),
+            demanded: rrefs.to_vec(),
+            answer: answer.clone(),
+        });
+        let proven =
+            answer.or_else(|error| smt_undecided_is_mismatch(solver, error, lhs, rhs, sl, sr))?;
         if proven {
             Ok(())
         } else {
             Err(mismatch(solver, lhs, rhs, sl, sr))
         }
-    } else if super::smt::smt_sub_guarded(
-        solver,
-        lbase,
-        &lrefs_in_ambient,
-        guard,
-        &rrefs_in_ambient,
-        scope,
-    )
-    .or_else(|error| smt_undecided_is_mismatch(solver, error, lhs, rhs, sl, sr))?
-    {
-        constrain_go(solver, lbase, rbase, sl, sr, cache, scope)
     } else {
-        Err(mismatch(solver, lhs, rhs, sl, sr))
+        let answer = super::smt::smt_sub_guarded(
+            solver,
+            lbase,
+            &lrefs_in_ambient,
+            guard,
+            &rrefs_in_ambient,
+            scope,
+        );
+        #[cfg(any(test, feature = "test-helpers"))]
+        solver.note_entailment(|| EntailmentAsked {
+            base: lbase.clone(),
+            target: None,
+            held: lhs.refinements().iter().chain(guard).cloned().collect(),
+            demanded: rrefs.to_vec(),
+            answer: answer.clone(),
+        });
+        if answer.or_else(|error| smt_undecided_is_mismatch(solver, error, lhs, rhs, sl, sr))? {
+            constrain_go(solver, lbase, rbase, sl, sr, cache, scope)
+        } else {
+            Err(mismatch(solver, lhs, rhs, sl, sr))
+        }
     }
+}
+
+/// One entailment question [`constrain_refined`] put to the SMT solver, and the solver's answer:
+/// whether `held` entails `demanded` at every value of `base`, and for a range demand also puts
+/// every such value in `target`. The sets are the edge's own, before transport, so a concrete
+/// edge's question is spelled as the formal model asks it.
+///
+/// The differential oracle records these ([`Solver::record_entailments`]) and hands them to the
+/// formal model as its theory's answers (`formal/Main.lean`).
+#[cfg(any(test, feature = "test-helpers"))]
+#[derive(Debug, Clone)]
+pub struct EntailmentAsked {
+    /// The lhs base.
+    pub base: Type,
+    /// The range a range demand puts the lhs values in.
+    pub target: Option<Type>,
+    /// The lhs refinements, and the guard an edge under a guarded bound holds beside them.
+    pub held: Vec<Refinement>,
+    /// The rhs refinements.
+    pub demanded: Vec<Refinement>,
+    /// The solver's answer: `Ok(true)` where it proved the entailment.
+    pub answer: Result<bool, SmtError>,
 }
 
 /// Record `{lv | guard}‹sl› <: rhs‹sr›` on `lv` ([`GuardedBound`]) and check each lower bound
@@ -4505,7 +4520,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::ccl::infer::solver::test_helpers::{record, refined, variant};
+    use crate::ccl::infer::solver::test_helpers::{above, record, refined, variant};
     use crate::ccl::infer::solver::{coalesce_compact, compact_type, fresh_var, fun, prim};
     use crate::ccl::subst::Subst;
     use crate::ccl::{
@@ -4846,7 +4861,7 @@ mod tests {
                 &sl,
                 &sr,
                 &mut ConstrainCache::new(),
-                &SkipSmtScope,
+                &NoScope,
             )
             .expect_err("different family arguments, or an unbounded family meeting Int");
             let ConstrainError::Mismatch { lhs, rhs } = error else {
@@ -5111,19 +5126,15 @@ mod tests {
     }
 
     /// A refined `Int` is below `0..𝑛` exactly when the solver proves its refinements entail
-    /// both bounds, and a caller that skips the solver gets the structural mismatch.
+    /// both bounds.
     #[test]
     fn a_refined_int_is_below_a_range_it_is_proven_inside() {
         let solver = &mut Solver::new();
         let range = Type::UIntRange(3);
         let mut cache = ConstrainCache::new();
-        let mut proven = |lhs: &Type, cache: &mut ConstrainCache| {
-            constrain_subtype_in(solver, lhs, &range, cache, &super::super::smt::NoScope)
-        };
-        assert!(proven(&int_eq(1), &mut cache).is_ok());
-        assert!(proven(&int_eq(3), &mut cache).is_err());
-        assert!(proven(&int_eq(-1), &mut cache).is_err());
-        assert!(constrain_subtype(solver, &int_eq(1), &range, &mut cache).is_err());
+        assert!(constrain_subtype(solver, &int_eq(1), &range, &mut cache).is_ok());
+        assert!(constrain_subtype(solver, &int_eq(3), &range, &mut cache).is_err());
+        assert!(constrain_subtype(solver, &int_eq(-1), &range, &mut cache).is_err());
     }
 
     /// A refined range is below a narrower range exactly when the solver proves its
@@ -5139,11 +5150,8 @@ mod tests {
             Type::Refinement(Box::new(Type::UIntRange(9)), refinements)
         };
         let mut cache = ConstrainCache::new();
-        let mut proven = |lhs: &Type, cache: &mut ConstrainCache| {
-            constrain_subtype_in(solver, lhs, &range, cache, &super::super::smt::NoScope)
-        };
-        assert!(proven(&within(1), &mut cache).is_ok());
-        assert!(proven(&within(3), &mut cache).is_err());
+        assert!(constrain_subtype(solver, &within(1), &range, &mut cache).is_ok());
+        assert!(constrain_subtype(solver, &within(3), &range, &mut cache).is_err());
     }
 
     #[test]
@@ -5202,13 +5210,8 @@ mod tests {
         // are the same domain — pinned in all four directions, base and refinement.
         // Two collections that differ are not ordered either way; their join is a Σ,
         // not one of them.
-        use crate::ccl::{Lit, TypedExpr};
-        let refined_dom = || {
-            Type::refined_one(
-                Type::UIntRange(3),
-                Refinement::born(Rc::new(TypedExpr::lit(Lit::Bool(true)))),
-            )
-        };
+        // A refinement the solver cannot prove of a bare `0..3`, as it would prove `true`.
+        let refined_dom = || above(Type::UIntRange(3), 0);
         let refined = Type::data_fun(refined_dom(), prim(BaseType::Int));
         let bare = Type::data_fun(Type::UIntRange(3), prim(BaseType::Int));
         let wider = Type::data_fun(Type::UIntRange(9), prim(BaseType::Int));
@@ -5370,15 +5373,16 @@ mod tests {
     fn a_guarded_bound_checks_each_lower_bound_under_its_guard() {
         let solver = &mut Solver::new();
         // {Int | p} <: ?a <: Int, then {?a | q} <: {Int | p}: the lower bound already carries p.
-        // A later lower bound {Int | r} carries neither, so `{Int | r, q} <: {Int | p}` fails.
-        let (p, q, r) = (1, 2, 3);
+        // A later lower bound {Int | r} carries neither, so `{Int | r, q} <: {Int | p}` fails:
+        // `_ > 1` and `_ > 2` do not imply `_ > 3`, so the solver cannot prove it either.
+        let (p, q, r) = (3, 2, 1);
         let a = fresh_var(solver, 0);
         let mut cache = ConstrainCache::new();
-        constrain_subtype(solver, &refined(prim(BaseType::Int), p), &a, &mut cache).unwrap();
-        let rhs = refined(prim(BaseType::Int), p);
-        constrain_subtype(solver, &refined(a.clone(), q), &rhs, &mut cache).unwrap();
+        constrain_subtype(solver, &above(prim(BaseType::Int), p), &a, &mut cache).unwrap();
+        let rhs = above(prim(BaseType::Int), p);
+        constrain_subtype(solver, &above(a.clone(), q), &rhs, &mut cache).unwrap();
         assert!(matches!(
-            constrain_subtype(solver, &refined(prim(BaseType::Int), r), &a, &mut cache),
+            constrain_subtype(solver, &above(prim(BaseType::Int), r), &a, &mut cache),
             Err(ConstrainError::Mismatch { .. })
         ));
     }
@@ -5387,15 +5391,15 @@ mod tests {
     fn a_guarded_bound_reaches_a_lower_bound_recorded_before_it() {
         let solver = &mut Solver::new();
         // {Int | r} <: ?a first: recording {?a | q} <: {Int | p} checks it at once.
-        let (p, q, r) = (1, 2, 3);
+        let (p, q, r) = (3, 2, 1);
         let a = fresh_var(solver, 0);
         let mut cache = ConstrainCache::new();
-        constrain_subtype(solver, &refined(prim(BaseType::Int), r), &a, &mut cache).unwrap();
+        constrain_subtype(solver, &above(prim(BaseType::Int), r), &a, &mut cache).unwrap();
         assert!(matches!(
             constrain_subtype(
                 solver,
-                &refined(a.clone(), q),
-                &refined(prim(BaseType::Int), p),
+                &above(a.clone(), q),
+                &above(prim(BaseType::Int), p),
                 &mut cache
             ),
             Err(ConstrainError::Mismatch { .. })
@@ -5407,19 +5411,19 @@ mod tests {
         let solver = &mut Solver::new();
         // ?b <: ?a, then {?a | q} <: {Int | p}: the guarded bound is recorded on ?b too, so a
         // lower bound reaching ?b is checked under the guard.
-        let (p, q, r) = (1, 2, 3);
+        let (p, q, r) = (3, 2, 1);
         let (a, b) = (fresh_var(solver, 0), fresh_var(solver, 0));
         let mut cache = ConstrainCache::new();
         constrain_subtype(solver, &b, &a, &mut cache).unwrap();
         constrain_subtype(
             solver,
-            &refined(a.clone(), q),
-            &refined(prim(BaseType::Int), p),
+            &above(a.clone(), q),
+            &above(prim(BaseType::Int), p),
             &mut cache,
         )
         .unwrap();
         assert!(matches!(
-            constrain_subtype(solver, &refined(prim(BaseType::Int), r), &b, &mut cache),
+            constrain_subtype(solver, &above(prim(BaseType::Int), r), &b, &mut cache),
             Err(ConstrainError::Mismatch { .. })
         ));
     }
@@ -5575,16 +5579,7 @@ mod tests {
             Subst::rename("x", "y"),
         ];
         for path in &paths {
-            constrain_go(
-                solver,
-                &int,
-                &v,
-                &Subst::id(),
-                path,
-                &mut cache,
-                &SkipSmtScope,
-            )
-            .unwrap();
+            constrain_go(solver, &int, &v, &Subst::id(), path, &mut cache, &NoScope).unwrap();
         }
         let Type::Infer(state) = &v else {
             unreachable!("a fresh variable")
