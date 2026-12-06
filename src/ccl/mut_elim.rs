@@ -158,8 +158,7 @@ pub fn run(expr: Expr) -> Expr {
         Spine::OutsideLoops,
     );
     assert_writes_on_spines(&expr, Spine::OutsideLoops);
-    let mut declared = Declared::of(&expr);
-    let mut out = rewrite(expr, &mut declared);
+    let mut out = rewrite(expr, &mut Declared::default());
     // The rewrite turns every mutable read/write into an ordinary recurrence
     // read/commit at the mutable variable's *value* type, but the transient history
     // `Type::History { history_kind: Overwrite }` wrappers that rode the accumulator's
@@ -1242,10 +1241,14 @@ fn rewrite(mut expr: Expr, declared: &mut Declared) -> Expr {
         body,
     } = expr.node
     {
+        let init = rewrite(*init, declared);
+        let entered = declared.enter([&binding]);
+        let body = rewrite(*body, declared);
+        declared.leave(entered);
         expr.node = TypedExprNode::Let {
             binding,
-            bound_expr: Box::new(rewrite(*init, declared)),
-            body: Box::new(rewrite(*body, declared)),
+            bound_expr: Box::new(init),
+            body: Box::new(body),
         };
         return expr;
     }
@@ -1258,7 +1261,9 @@ fn rewrite(mut expr: Expr, declared: &mut Declared) -> Expr {
         !matches!(expr.node, TypedExprNode::MutWrite { .. }),
         "letrec phase: bare MutWrite in value position — flat-spine invariant violated"
     );
+    let entered = declared.enter_binders_of(&expr);
     expr.map_children(|c| rewrite(c, declared));
+    declared.leave(entered);
     expr
 }
 
@@ -1451,12 +1456,10 @@ fn normalize_bare_write(
 /// restates `b`'s introduction at the field's sum. A value that is not a product literal is
 /// bound once and rebuilt from its projections.
 pub fn view_values_at_value_type(expr: &mut Expr) {
-    let mut value_tys: HashMap<Name, Type> = HashMap::new();
-    collect_mut_value_types(expr, &mut value_tys);
-    view_values_at(expr, &value_tys);
+    view_values_at(expr, &mut Declared::default());
 }
 
-fn view_values_at(expr: &mut Expr, value_tys: &HashMap<Name, Type>) {
+fn view_values_at(expr: &mut Expr, declared: &mut Declared) {
     let (value, value_ty) = match &mut expr.node {
         TypedExprNode::MutDecl { binding, init, .. } => {
             let value_ty = value_type_of(&binding.ty);
@@ -1467,7 +1470,7 @@ fn view_values_at(expr: &mut Expr, value_tys: &HashMap<Name, Type>) {
             name,
             key: None,
             value,
-        } => (Some(&mut **value), value_tys.get(name).cloned()),
+        } => (Some(&mut **value), declared.get(name).cloned()),
         _ => (None, None),
     };
     if let (Some(value), Some(value_ty)) = (value, value_ty)
@@ -1483,7 +1486,7 @@ fn view_values_at(expr: &mut Expr, value_tys: &HashMap<Name, Type>) {
         );
         view_at_value_type(value, &value_ty);
     }
-    expr.walk_children_mut(&mut |c| view_values_at(c, value_tys));
+    declared.walk_children_mut(expr, &mut view_values_at);
 }
 
 /// Whether `ty` is a sum or a product with one among its components.
@@ -1619,32 +1622,7 @@ pub(crate) fn view_at(e: &mut Expr, target: Type) {
 /// Runs after inference, so it stamps the types it builds and the CHECK-mode `typecheck`
 /// behind it validates them.
 pub fn desugar_keyed_writes(expr: &mut Expr) {
-    let mut value_tys: HashMap<Name, Type> = HashMap::new();
-    collect_mut_value_types(expr, &mut value_tys);
-    rewrite_keyed_writes(expr, &value_tys);
-}
-
-/// Record each mutable variable's value type, read off the binder that introduces it.
-///
-/// Two binders introduce one, and both are read here: [`TypedExprNode::MutDecl`], and a
-/// `Lambda` param that borrows a mutable variable — the case that genuinely
-/// crosses a function boundary (see [`TypedExprNode::MutDecl`]'s own docs). Reading only
-/// the declaration leaves a keyed write through a `Mut` parameter with no value type,
-/// which `def bump(m: Mut(Map(Int, Int)), k: Int): m[k] := 1` reaches whenever the writer
-/// is not inlined — a returned one is not.
-fn collect_mut_value_types(expr: &Expr, out: &mut HashMap<Name, Type>) {
-    match &expr.node {
-        TypedExprNode::MutDecl { binding, .. } => {
-            out.insert(binding.name.clone(), value_type_of(&binding.ty));
-        }
-        TypedExprNode::Lambda { params, .. } => {
-            for param in params.iter().filter(|p| p.ty.mut_value_type().is_some()) {
-                out.insert(param.name.clone(), value_type_of(&param.ty));
-            }
-        }
-        _ => {}
-    }
-    expr.walk_children(&mut |c| collect_mut_value_types(c, out));
+    rewrite_keyed_writes(expr, &mut Declared::default());
 }
 
 /// The value `𝑉` a `Mut(𝑉, 𝐷)` binder holds, peeling the refinements on the `Mut`. A
@@ -1662,8 +1640,8 @@ fn value_type_of(ty: &Type) -> Type {
     }
 }
 
-fn rewrite_keyed_writes(expr: &mut Expr, value_tys: &HashMap<Name, Type>) {
-    expr.walk_children_mut(&mut |c| rewrite_keyed_writes(c, value_tys));
+fn rewrite_keyed_writes(expr: &mut Expr, declared: &mut Declared) {
+    declared.walk_children_mut(expr, &mut rewrite_keyed_writes);
     let write_id = expr.node_id();
     let TypedExprNode::MutWrite {
         name_occurrence: _,
@@ -1685,7 +1663,7 @@ fn rewrite_keyed_writes(expr: &mut Expr, value_tys: &HashMap<Name, Type>) {
         "transact.keyed_write",
         provenance::Nature::Expansion,
     );
-    let map_ty = value_tys.get(name).cloned().unwrap_or_else(|| {
+    let map_ty = declared.get(name).cloned().unwrap_or_else(|| {
         panic!(
             "desugar_keyed_writes: keyed write to `{name}`, which neither a `MutDecl` nor a \
              `Mut` parameter binds — the two binders of a mutable variable, and an unbound \
@@ -2522,7 +2500,7 @@ pub(crate) fn fold_induction_loop(
     target: &TypedBinding,
     iter: &Expr,
     loop_body: Expr,
-    declared: &Declared,
+    declared: &mut Declared,
 ) -> InductionFold {
     let carried;
     let (target, iter, loop_body) = if reads_position(position, &loop_body, &fun_parts(&iter.ty).1)
@@ -2930,21 +2908,104 @@ fn collect_feed_only(expr: Expr, prefix: &mut Vec<Kept>, out: &mut Vec<FedAt>) {
     }
 }
 
-/// Each mutable variable's value type, read off the binder that declares it.
+/// The mutable variables in scope at a point of a walk, each with its value type, read off the
+/// binder that declares it.
 ///
 /// Inference types that binder at the join of the seed and every write (`emit_mut_decl`), so
 /// it is the one place the whole type is stated: a write names its variable without its type,
-/// and a variable nothing reads has no reference to carry it. Names are unique by this phase,
-/// so one map built over the whole tree serves every loop in it. A phase that advances a
-/// variable to a fresh name, after a loop or a write outside one, records the new name as the
-/// same variable ([`Declared::advance`]).
+/// and a variable nothing reads has no reference to carry it. A walk enters a binder's variables
+/// over the binder's scope ([`Declared::enter_binders_of`]), so a name reads the declaration in
+/// scope where it is written. Inlining copies a definition's binders with their names
+/// (`src/ccl/design/ir.md`, "Structured names and α-uniquification (Barendregt convention)"), so
+/// the copies a definition's uses inline declare one name, each at the type of its own
+/// specialization. A phase that advances a variable to a fresh name, after a loop or a write
+/// outside one, records the new name as the same variable ([`Declared::advance`]).
+#[derive(Default)]
 pub(crate) struct Declared(HashMap<Name, Type>);
 
+/// The entries [`Declared::enter`] replaced, which [`Declared::leave`] puts back.
+#[must_use]
+pub(crate) struct Entered(Vec<(Name, Option<Type>)>);
+
 impl Declared {
-    pub(crate) fn of(expr: &Expr) -> Self {
-        let mut tys = HashMap::new();
-        collect_mut_value_types(expr, &mut tys);
-        Declared(tys)
+    /// Enter the variables `binders` declare.
+    pub(crate) fn enter<'b>(
+        &mut self,
+        binders: impl IntoIterator<Item = &'b TypedBinding>,
+    ) -> Entered {
+        Entered(
+            binders
+                .into_iter()
+                .map(|b| {
+                    let replaced = self.0.insert(b.name.clone(), value_type_of(&b.ty));
+                    (b.name.clone(), replaced)
+                })
+                .collect(),
+        )
+    }
+
+    /// Enter the variables `expr` declares over its body. Two binders declare one, and both are
+    /// read here: [`TypedExprNode::MutDecl`], and a `Lambda` param that borrows a mutable
+    /// variable — the case that crosses a function boundary (see [`TypedExprNode::MutDecl`]'s
+    /// own docs). A keyed write through a `Mut` parameter reads the parameter's type, which
+    /// `def bump(m: Mut(Map(Int, Int)), k: Int): m[k] := 1` reaches whenever the writer is not
+    /// inlined — a returned one is not.
+    pub(crate) fn enter_binders_of(&mut self, expr: &Expr) -> Entered {
+        match &expr.node {
+            TypedExprNode::MutDecl { binding, .. } => self.enter([binding]),
+            TypedExprNode::Lambda { params, .. } => {
+                self.enter(params.iter().filter(|p| p.ty.mut_value_type().is_some()))
+            }
+            _ => Entered(Vec::new()),
+        }
+    }
+
+    /// Every mutable variable `expr` declares, for a phase that moves code out of the scope of
+    /// the variables it writes: `transact_phase` strips a `with begin():` block's body out of
+    /// its variables' scopes. The phase reads a variable's type by name, so a name declared at
+    /// two types panics.
+    pub(crate) fn of_every_declaration(expr: &Expr) -> Self {
+        fn go(e: &Expr, out: &mut Declared) {
+            let entered = out.enter_binders_of(e);
+            for (name, replaced) in entered.0 {
+                if let Some(other) = replaced {
+                    assert!(
+                        other == out.0[&name],
+                        "mutable variable `{name}` is declared at `{other}` and at `{}`, and \
+                         this phase reads it by name",
+                        out.0[&name],
+                    );
+                }
+            }
+            e.walk_children(&mut |c| go(c, out));
+        }
+        let mut out = Declared::default();
+        go(expr, &mut out);
+        out
+    }
+
+    /// Restore the entries `entered` replaced.
+    pub(crate) fn leave(&mut self, entered: Entered) {
+        for (name, replaced) in entered.0.into_iter().rev() {
+            match replaced {
+                Some(ty) => self.0.insert(name, ty),
+                None => self.0.remove(&name),
+            };
+        }
+    }
+
+    /// Walk `expr`'s children, each with the variables in scope at it. A `MutDecl`'s `init`
+    /// stands outside its binding's scope.
+    fn walk_children_mut(&mut self, expr: &mut Expr, f: &mut impl FnMut(&mut Expr, &mut Declared)) {
+        if let TypedExprNode::MutDecl { init, .. } = &mut expr.node {
+            f(init, self);
+        }
+        let entered = self.enter_binders_of(expr);
+        match &mut expr.node {
+            TypedExprNode::MutDecl { body, .. } => f(body, self),
+            _ => expr.walk_children_mut(|c| f(c, self)),
+        }
+        self.leave(entered);
     }
 
     /// Record `to` as the variable `from` advanced to, which later writes name.
@@ -2953,11 +3014,16 @@ impl Declared {
         self.0.insert(to.clone(), ty);
     }
 
+    /// The value type of the mutable variable `name`, where a binder in scope declares it.
+    fn get(&self, name: &Name) -> Option<&Type> {
+        self.0.get(name)
+    }
+
     /// The value type of the mutable variable `name`.
     fn value_ty(&self, name: &Name) -> &Type {
-        self.0.get(name).unwrap_or_else(|| {
+        self.get(name).unwrap_or_else(|| {
             panic!(
-                "letrec phase: mutable variable `{name}` has no declaring binder in the tree, \
+                "letrec phase: mutable variable `{name}` has no declaring binder in scope, \
                  neither a `MutDecl` nor a borrowed parameter"
             )
         })
@@ -3467,8 +3533,8 @@ pub(crate) struct WriterWalk<'a> {
     /// The occurrence that last named each mutable variable the walk binds a value of: its
     /// declaration or a write. The binder of a merged value copies it ([`bind_value`]).
     named_at: HashMap<Name, NodeId>,
-    /// Each mutable variable's value type, which an inner loop's fold reads.
-    declared: &'a Declared,
+    /// The mutable variables in scope, with their value types, which an inner loop's fold reads.
+    declared: &'a mut Declared,
 }
 
 impl<'a> WriterWalk<'a> {
@@ -3477,7 +3543,7 @@ impl<'a> WriterWalk<'a> {
         feed_counter: &'a mut usize,
         allowed_writes: Option<&'a HashSet<Name>>,
         writes: Vec<(Name, Type)>,
-        declared: &'a Declared,
+        declared: &'a mut Declared,
     ) -> Self {
         WriterWalk {
             env,
@@ -3557,10 +3623,13 @@ impl<'a> WriterWalk<'a> {
                 body,
             } => {
                 let seed = Subst::discharge_env_in_place(*init, &self.env, crate::ccl::Ids::Fresh);
+                let entered = self.declared.enter([&b]);
                 self.named_at.insert(b.name.clone(), b.occurrence.id());
                 let seed = bind_value(kept, &b.name, b.occurrence, seed);
                 self.env.insert(b.name, seed);
-                self.walk_chain(*body, kept)
+                let end = self.walk_chain(*body, kept);
+                self.declared.leave(entered);
+                end
             }
             // A statement-position tag-`Case` (``match m: case `t(w): acc += e``),
             // rewritten into the guard-`Case` the arm below walks. The payload is
@@ -3707,7 +3776,7 @@ impl<'a> WriterWalk<'a> {
                         // nothing, is a no-op, as a flat one is: lowering let it through
                         // only because a call might have hidden a write to a borrowed place.
                         let mut inner_accs = Vec::new();
-                        collect_writes(&inner_body, self.declared, &mut inner_accs);
+                        collect_writes(&inner_body, &*self.declared, &mut inner_accs);
                         if inner_accs.is_empty() && !feeds(&inner_body) {
                             return self.walk_chain(*body, kept);
                         }
@@ -3716,7 +3785,7 @@ impl<'a> WriterWalk<'a> {
                             &target,
                             &iter,
                             *inner_body,
-                            self.declared,
+                            &mut *self.declared,
                         );
                         // Both halves of a binding: a binder's declared type is written in
                         // the enclosing scope, so an inner loop correlated with this one's
@@ -5062,7 +5131,8 @@ mod tests {
         use crate::ccl::provenance::{PhaseScope, TableSession};
 
         let (tree, ..) = direct_mirror_sum();
-        let declared = Declared::of(&tree);
+        let mut declared = Declared::default();
+        let _entered = declared.enter_binders_of(&tree);
         let TypedExprNode::MutDecl { body: stmt, .. } = tree.node else {
             unreachable!("`direct_mirror_sum` is a `MutDecl`")
         };
@@ -5098,7 +5168,7 @@ mod tests {
                 "transact.cross_domain_fold",
                 provenance::Nature::Expansion,
             );
-            let fold = fold_induction_loop(&position, &target, &iter, *body, &declared);
+            let fold = fold_induction_loop(&position, &target, &iter, *body, &mut declared);
             let view = fold.acc_view(0);
             let mut ids = Vec::new();
             fn collect(e: &Expr, out: &mut Vec<NodeId>) {
@@ -5142,7 +5212,8 @@ mod tests {
         use crate::ccl::provenance::{PhaseScope, TableSession};
 
         let (tree, ..) = mirror_sum_writing(2);
-        let declared = Declared::of(&tree);
+        let mut declared = Declared::default();
+        let _entered = declared.enter_binders_of(&tree);
         let TypedExprNode::MutDecl { body: stmt, .. } = tree.node else {
             unreachable!("`mirror_sum_writing` is a `MutDecl`")
         };
@@ -5185,7 +5256,7 @@ mod tests {
                 "transact.cross_domain_fold",
                 provenance::Nature::Expansion,
             );
-            let fold = fold_induction_loop(&position, &target, &iter, *body, &declared);
+            let fold = fold_induction_loop(&position, &target, &iter, *body, &mut declared);
             assert_eq!(fold.accs.len(), 1, "two writes to one variable is one slot");
             assert_eq!(
                 fold.accs[0].writes.len(),

@@ -312,7 +312,7 @@ fn compile_blocks(expr: Expr, txn_mut_vars: &HashSet<Name>) -> Result<Expr, Loca
     }
     let expr = snapshot_accumulator_reads(expr, txn_mut_vars);
     // Over the tree before its blocks are stripped, which leaves each block's body outside it.
-    let mut declared = Declared::of(&expr);
+    let mut declared = Declared::of_every_declaration(&expr);
     // Keys are ordered as their variables are declared: a store's keys, and each site's.
     let order = declaration_order(&expr, txn_mut_vars);
     let mut harvest = Stripped::default();
@@ -481,8 +481,13 @@ fn compile_blocks(expr: Expr, txn_mut_vars: &HashSet<Name>) -> Result<Expr, Loca
         let store = store_of(&s);
         let parent = s.parent;
         let g = provenance::enter(parent, "transact.writer", provenance::Nature::Expansion);
-        let (writer, feeds, value) =
-            build_writer(s, &key_init, &mut feed_counter, &cross.acc_views, &declared);
+        let (writer, feeds, value) = build_writer(
+            s,
+            &key_init,
+            &mut feed_counter,
+            &cross.acc_views,
+            &mut declared,
+        );
         drop(g);
         per_store[store].0.push((parent, writer));
         per_store[store].1.push(feeds);
@@ -3684,7 +3689,7 @@ fn build_writer(
     key_init: &HashMap<Name, MutVarDecl>,
     feed_counter: &mut usize,
     acc_views: &HashMap<Name, CrossAcc>,
-    declared: &Declared,
+    declared: &mut Declared,
 ) -> (WriterSite, Vec<FeedSite>, Option<BlockValue>) {
     let value_ty = |k: &Name| {
         key_init
