@@ -3217,10 +3217,26 @@ fn constrain_refined(
     // The refinements rhs requires that no transported lhs layer matches (by
     // `Refinement`'s structural `PartialEq`). The deficit keeps the *untransported* rhs
     // refinements, since the recursive constraint below carries `sr` for them.
+    //
+    // A requirement the lhs layers imply structurally is supplied too: read as a disjunction,
+    // each disjunct of the lhs layers implies one of the requirement's, the relation a join
+    // absorbs a disjunct by (`src/ccl/design/type-inference.md`, "A positive merge joins
+    // refinements by disjunction").
+    let mut held: Option<Vec<super::compact::JoinDisjunct>> = None;
     let deficit: RefinementSet = rrefs
         .iter()
         .zip(&rrefs_in_ambient)
-        .filter(|(_, forced)| !lrefs_in_ambient.contains(forced) && !guard.contains(forced))
+        .filter(|(_, forced)| {
+            if lrefs_in_ambient.contains(forced) || guard.contains(forced) {
+                return false;
+            }
+            let held = held.get_or_insert_with(|| {
+                super::compact::JoinDisjunct::of_set(
+                    &lrefs_in_ambient.iter().chain(guard).cloned().collect(),
+                )
+            });
+            !super::compact::entails_structurally(solver, held, forced)
+        })
         .map(|(r, _)| r.clone())
         .collect();
     // `0..𝑛` is the `Int`s from 0 up to and excluding `𝑛`, so a refined `Int` or wider range

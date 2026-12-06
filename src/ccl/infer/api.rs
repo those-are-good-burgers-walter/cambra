@@ -4431,13 +4431,13 @@ mod tests {
     #[test]
     fn test_infer_list() {
         let mut ctx = TypeInferenceContext::new();
-        // [10, 20]  =>  Fun(UIntRange(2), Int)
+        // [10, 20]  =>  Fun(UIntRange(2), the join of the elements)
         let mut expr = Expr::list(vec![Expr::lit(Lit::int(10)), Expr::lit(Lit::int(20))]);
         let ty = infer(&mut expr, &mut ctx).unwrap();
         // A list literal is a **data** function (domain).
         assert_eq!(
-            ty,
-            Type::data_fun(Type::UIntRange(2), Type::Base(BaseType::Int))
+            ty.to_string(),
+            "(0..2 ⤇ {Int | __elem == 10 or __elem == 20})"
         );
     }
 
@@ -4571,7 +4571,7 @@ mod tests {
 
         assert_eq!(
             symbolic(&expr),
-            "λ __list_comp_var : 0..2 → __list_comp_var ▷ [10, 20] ▷ (λ x : Int → x)"
+            "λ __list_comp_var : 0..2 → __list_comp_var ▷ [10, 20] ▷ (λ x : {Int | __elem == 10 or __elem == 20} → x)"
         );
     }
 
@@ -4590,7 +4590,7 @@ mod tests {
 
         assert_eq!(
             symbolic(&expr),
-            "λ __list_comp_var : 0..2 → __list_comp_var ▷ [10, 20] ▷ (λ x : Int → 42)"
+            "λ __list_comp_var : 0..2 → __list_comp_var ▷ [10, 20] ▷ (λ x : {Int | __elem == 10 or __elem == 20} → 42)"
         );
     }
 
@@ -4614,7 +4614,7 @@ mod tests {
 
         assert_eq!(
             symbolic(&expr),
-            "λ __list_comp_var : 0..2 → __list_comp_var ▷ [10, 20] ▷ (λ x : Int → x + 2)"
+            "λ __list_comp_var : 0..2 → __list_comp_var ▷ [10, 20] ▷ (λ x : {Int | __elem == 10 or __elem == 20} → x + 2)"
         );
     }
 
@@ -4638,8 +4638,9 @@ mod tests {
         assert_eq!(
             symbolic(&outer_comp),
             "λ __list_comp_var : 0..2 → __list_comp_var \
-             ▷ (λ __list_comp_var : 0..2 → __list_comp_var ▷ [10, 20] ▷ (λ x : Int → x)) \
-             ▷ (λ y : Int → y)"
+             ▷ (λ __list_comp_var : 0..2 → __list_comp_var ▷ [10, 20] \
+             ▷ (λ x : {Int | __elem == 10 or __elem == 20} → x)) \
+             ▷ (λ y : {Int | __elem == 10 or __elem == 20} → y)"
         );
     }
 
@@ -5445,10 +5446,10 @@ mod tests {
         assert_eq!(infer(&mut expr, &mut ctx), Ok(Type::Base(BaseType::Int)));
     }
 
-    /// `Max` over a list of ints: `max([10, 20])` → `Int`.
+    /// `Max` over a list of ints: `max([10, 20])` → `{Int | __elem == 10 or __elem == 20}`.
     ///
     /// `Max` has no fixed output type; the result equals the input element
-    /// type (the codomain of the input function), which here is `Int`.
+    /// type (the codomain of the input function), which here is the join of the elements.
     #[test]
     fn test_infer_aggregate_max_int_list() {
         let mut ctx = TypeInferenceContext::new();
@@ -5456,12 +5457,15 @@ mod tests {
             Expr::list(vec![Expr::lit(Lit::int(10)), Expr::lit(Lit::int(20))]),
             AggregateKind::Max,
         );
-        assert_eq!(infer(&mut expr, &mut ctx), Ok(Type::Base(BaseType::Int)));
+        assert_eq!(
+            infer(&mut expr, &mut ctx).map(|t| t.to_string()).as_deref(),
+            Ok("{Int | __elem == 10 or __elem == 20}")
+        );
     }
 
-    /// `Max` over a list of strings: `max(["a", "b"])` → `String`.
+    /// `Max` over a list of strings: `max(["a", "b"])` → the join of the elements.
     ///
-    /// `Max` is defined for any base type; codomain of the list is `String`.
+    /// `Max` is defined for any base type; the codomain of the list is a `String`.
     #[test]
     fn test_infer_aggregate_max_string_list() {
         let mut ctx = TypeInferenceContext::new();
@@ -5472,7 +5476,10 @@ mod tests {
             ]),
             AggregateKind::Max,
         );
-        assert_eq!(infer(&mut expr, &mut ctx), Ok(Type::Base(BaseType::String)));
+        assert_eq!(
+            infer(&mut expr, &mut ctx).map(|t| t.to_string()).as_deref(),
+            Ok(r#"{String | __elem == "a" or __elem == "b"}"#)
+        );
     }
 
     /// `Sum` over a list of strings → type error.
@@ -5665,8 +5672,8 @@ mod tests {
     ///
     /// `g`'s parameter type cannot be inferred from `g`'s own body, but usage
     /// inside `f` constrains it to Int (via `t.0` and `t.2` when `f` is applied
-    /// to `(0, 1, 2)`). Unification should infer `g : Int ⇒ Int`,
-    /// `f : {Int, Int, Int} ⇒ {Int, Int}`, and the whole expression `{Int, Int}`.
+    /// to `(0, 1, 2)`). `g`'s parameter joins the two components it is applied to, so the
+    /// whole expression is a pair of that join.
     #[test]
     fn test_lambda_type_inferred_from_call_site() {
         let solver = &mut Solver::new();
@@ -5700,8 +5707,8 @@ mod tests {
         let mut expr = Expr::let_bind("g", Occurrence::mint(), g_lambda, inner);
         let ty = infer(&mut expr, &mut ctx).expect("should infer successfully");
         assert_eq!(
-            ty,
-            Type::Tuple(vec![Type::Base(BaseType::Int), Type::Base(BaseType::Int)])
+            ty.to_string(),
+            "({Int | __elem == 0 or __elem == 2}, {Int | __elem == 0 or __elem == 2})"
         );
     }
 
@@ -6231,8 +6238,8 @@ mod tests {
         assert_eq!(ty.to_string(), "{Int | __elem == 42 + 1}");
     }
 
-    /// All `Case` branches must agree on the result type; unification of
-    /// compatible types (both `Int`) succeeds and returns `Int`.
+    /// A `Case`'s type is the join of its branches: two `Int` branches join at `Int`, under the
+    /// disjunction of their singletons.
     #[test]
     fn test_infer_case_branches_unified() {
         let mut ctx = TypeInferenceContext::new();
@@ -6254,7 +6261,7 @@ mod tests {
             refuted: Vec::new(),
         });
         let ty = infer(&mut expr, &mut ctx).unwrap();
-        assert_eq!(ty, Type::Base(BaseType::Int));
+        assert_eq!(ty.to_string(), "{Int | __elem == 1 or __elem == 2}");
     }
 
     /// An empty `Case` (no branches) is a malformed AST; inference returns [`InferError::EmptyCase`].

@@ -18,16 +18,41 @@ solver's answer, and diffs it against this oracle.
 
 open CclFormal
 
+/-- The answers the Rust's `SkipSmtScope` gives: every question a refinement demand puts to the
+theory is refused, so a demand the deficit leaves unsupplied, or a range demand, is a mismatch.
+The Rust half runs the subtyping and membership differentials under that scope, so the model asks
+the same. -/
+def skipSmtAsk : Ask := fun _ _ _ _ => false
+
 /-- `{"op":"sub","lhs":<Ty>,"rhs":<Ty>}` — the concrete subtype verdict. -/
 def subVerdict (j : Lean.Json) : Except String String := do
   let lhs ← Ty.fromJson? (← j.getObjVal? "lhs")
   let rhs ← Ty.fromJson? (← j.getObjVal? "rhs")
-  pure (toString (subtypeCheck lhs rhs))
+  pure (toString (subtypeCheck skipSmtAsk lhs rhs))
+
+/-- Whether two positions' refinement slots agree at every position, as `refinementsEquiv` compares
+them. `equiv` leaves the slot uncompared where an atom of the `Int` chain meets other content
+(`chainBesideOther`), because coalesce refuses that position whatever the slot holds; the Rust's merge
+computes the slot there all the same, so the oracle compares it. The positions are paired as `equiv`
+pairs them, which the oracle checks beside this. -/
+partial def slotsAgree : CompactTy → CompactTy → Bool
+  | t@(.mk _ r1 v1 f1 c1 _), .mk _ r2 v2 f2 c2 _ =>
+    let keyed : Option (List (FieldKey × CompactTy)) → Option (List (FieldKey × CompactTy)) → Bool
+      | some m1, some m2 => m1.all fun (k, v) =>
+          match m2.lookup k with
+          | some w => slotsAgree v w
+          | none => true
+      | _, _ => true
+    refinementsEquiv t.chainRank.isSome c1 c2 && keyed r1 r2 && keyed v1 v2 &&
+      match f1, f2 with
+      | some (_, d1, cod1), some (_, d2, cod2) => slotsAgree d1 d2 && slotsAgree cod1 cod2
+      | _, _ => true
 
 /-- `{"op":"merge","pol":<Bool>,"lhs":<CompactTy>,"rhs":<CompactTy>,"got":<CompactTy>}` —
 whether the
 Rust's merged bound is the model's, judged by `equiv`, the equality every theorem in
-`CclFormal/Merge.lean` is stated up to. A mismatch answers with the model's own
+`CclFormal/Merge.lean` is stated up to, and by `slotsAgree` at the positions `equiv` leaves a slot
+uncompared. A mismatch answers with the model's own
 result so the diff is in the failure message rather than in a second run. -/
 def mergeVerdict (j : Lean.Json) : Except String String := do
   let pol ← Lean.fromJson? (← j.getObjVal? "pol")
@@ -35,7 +60,8 @@ def mergeVerdict (j : Lean.Json) : Except String String := do
   let rhs ← CompactTy.fromJson? (← j.getObjVal? "rhs")
   let got ← CompactTy.fromJson? (← j.getObjVal? "got")
   let want := CompactTy.merge pol lhs rhs
-  pure (if CompactTy.equiv want got then "ok" else s!"mismatch: {(CompactTy.toJson want).compress}")
+  pure (if CompactTy.equiv want got && slotsAgree want got then "ok"
+        else s!"mismatch: {(CompactTy.toJson want).compress}")
 
 /-- `{"op":"mergeKind","pol":<Bool>,"lhs":<CompactTypeKind>,"rhs":<CompactTypeKind>,
 "got":<CompactTypeKind>}` — whether the Rust's merged kind is the model's, judged by
@@ -60,7 +86,7 @@ def admitsVerdict (j : Lean.Json) : Except String String := do
   let kind ← TypeKind.fromJson? (← j.getObjVal? "kind")
   let ty ← Ty.fromJson? (← j.getObjVal? "ty")
   let got : Bool ← Lean.fromJson? (← j.getObjVal? "got")
-  let want := admitsCheck kind ty
+  let want := admitsCheck skipSmtAsk kind ty
   pure (if want == got then "ok" else s!"mismatch: {want}")
 
 /-- `{"op":"coalesce","pol":<Bool>,"ct":<CompactTy>,"got":<outcome>}` — whether the

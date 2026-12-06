@@ -18,12 +18,11 @@ use cambra::ccl::infer::solver::coalesce::coalesce_position;
 use cambra::ccl::infer::solver::compact::{
     AtomKey, CompactType, CompactTypeKind, KindPin, TupleWidth, compact_type,
 };
-use cambra::ccl::infer::solver::constrain::admits_resolved;
-use cambra::ccl::infer::solver::smt::NoScope;
+use cambra::ccl::infer::solver::constrain::{SkipSmtScope, admits_resolved};
 use cambra::ccl::infer::solver::{CoalesceError, ConstrainCache, Solver, constrain_subtype};
 use cambra::ccl::{
-    BaseType, BinOpKind, CompareKind, FieldKey, FunKind, Lit, Name, Openness, ProjKey, Refinement,
-    Type, TypeKind, TypedExpr, TypedExprNode, ccl_utils,
+    BaseType, BinOpKind, CompareKind, FieldKey, FunKind, Lit, LogicKind, Name, Openness, ProjKey,
+    Refinement, Type, TypeKind, TypedExpr, TypedExprNode, ccl_utils,
 };
 use type_gen::{Fragment, Rng, edit, env_or, gen_leaf, gen_pred, gen_ty, maybe_kind_var};
 
@@ -276,13 +275,28 @@ fn pred_json(e: &TypedExpr, scope: &mut Vec<Name>) -> Option<String> {
         TypedExprNode::Lit(Lit::Bool(b)) => Some(format!(r#"{{"k":"litBool","b":{b}}}"#)),
         TypedExprNode::Lit(Lit::String(s)) => Some(format!(r#"{{"k":"litStr","s":"{s}"}}"#)),
         TypedExprNode::Lit(Lit::Unit) => Some(r#"{"k":"litUnit"}"#.to_string()),
+        // `and` and `or` are the two connectives the model reads (`Predicate.holds`), spelled as
+        // it spells them; they are the two the join's structural entailment reads
+        // (`logic_operands`). `<` and `>=` are spelled `lt` and `ge`, the names the model reads as
+        // comparisons of the element with an integer (`Predicate.boundAt`) and builds a widened
+        // range's bound from (`rangeBound`, mirroring `range_bound`). Every other operation is an
+        // atom on both sides, compared by its spelling.
         TypedExprNode::BinOp {
             left, op, right, ..
-        } => Some(format!(
-            r#"{{"k":"binop","op":"{op:?}","a":{},"b":{}}}"#,
-            pred_json(left, scope)?,
-            pred_json(right, scope)?
-        )),
+        } => {
+            let op = match op {
+                BinOpKind::BoolLogic(LogicKind::And) => "and".to_string(),
+                BinOpKind::BoolLogic(LogicKind::Or) => "or".to_string(),
+                BinOpKind::Compare(CompareKind::Less) => "lt".to_string(),
+                BinOpKind::Compare(CompareKind::GreaterOrEq) => "ge".to_string(),
+                op => format!("{op:?}"),
+            };
+            Some(format!(
+                r#"{{"k":"binop","op":"{op}","a":{},"b":{}}}"#,
+                pred_json(left, scope)?,
+                pred_json(right, scope)?
+            ))
+        }
         TypedExprNode::UnaryOp(op, inner, _) => Some(format!(
             r#"{{"k":"unop","op":"{op:?}","a":{}}}"#,
             pred_json(inner, scope)?
@@ -636,9 +650,12 @@ fn width_json(w: &TupleWidth) -> String {
 }
 
 /// One merge operand: a bound as `compact_go` builds it, the empty contribution a
-/// `Hole` compacts to (the merge identity), or a refined variable that no bound
-/// reaches. The last names no shape and carries refinements, the operand whose
-/// refinements a positive merge drops beside one naming a shape. A generated
+/// `Hole` compacts to (the merge identity), a refined variable that no bound
+/// reaches, or a refined `Int` or range. The refined variable names no shape and
+/// carries refinements, the operand whose refinements a positive merge drops beside
+/// one naming a shape. The refined `Int` or range is what a positive merge widens
+/// into `Int` or a wider range (`widened_range`); `gen_ty` refines a leaf only under
+/// a Pi binder, which reaches that merge in a handful of steps per run. A generated
 /// function sometimes carries a kind *variable*, which is the only way to reach
 /// `KindMerge::Unknown`.
 fn gen_bound(solver: &mut Solver, rng: &mut Rng) -> CompactType {
@@ -648,6 +665,15 @@ fn gen_bound(solver: &mut Solver, rng: &mut Rng) -> CompactType {
     if rng.chance(1, 10) {
         let var = cambra::ccl::infer::solver::fresh_var(solver, 0);
         let refined = Type::refined_one(var, Refinement::born(gen_pred(rng)));
+        return compact_type(solver, &refined).term;
+    }
+    if rng.chance(1, 8) {
+        let leaf = if rng.chance(1, 3) {
+            Type::Base(BaseType::Int)
+        } else {
+            Type::UIntRange(2 + rng.below(3))
+        };
+        let refined = Type::refined_one(leaf, Refinement::born(gen_pred(rng)));
         return compact_type(solver, &refined).term;
     }
     let ty = gen_ty(rng, 3, Fragment::Modelled);
@@ -900,7 +926,10 @@ fn admits_cases(seed: u64, n: usize) -> (Vec<String>, usize) {
                 cases.len()
             );
         };
-        let got = admits_resolved(solver, &ty, &kind, &[], &NoScope);
+        // Under `SkipSmtScope`, as `constrain_subtype` runs the subtyping differential: a
+        // refinement demand the structure leaves unsupplied is refused, which is what the
+        // model's refusing `ask` answers (`formal/Main.lean`).
+        let got = admits_resolved(solver, &ty, &kind, &[], &SkipSmtScope);
         admitted += usize::from(got);
         cases.push(format!(
             r#"{{"op":"admits","kind":{k},"ty":{t},"got":{got}}}"#

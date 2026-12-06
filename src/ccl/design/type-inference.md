@@ -2101,9 +2101,11 @@ predicate inside a term substituted into it, as a `let` binder's discharge does
 (`{Int | __elem == n ^+ 1 + 1}`), and the SMT encoding reads it as its sibling
 (`BinOpKind::unrefined`).
 
-At a merge position, a refinement survives only when every incoming value establishes it.
-Different singleton arms such as `1` and `2` lose their singleton on joining; two `5` arms can
-retain `Int@5`. This rule applies to list elements, case arms, mutable seeds and writes, and channel
+At a merge position, a refinement that every incoming value establishes survives as it is, and
+the others join by disjunction
+([A positive merge joins refinements by disjunction](#a-positive-merge-joins-refinements-by-disjunction)):
+singleton arms `1` and `2` join at `{Int | __elem == 1 or __elem == 2}`, and two `5` arms retain
+`Int@5`. This rule applies to list elements, case arms, mutable seeds and writes, and channel
 contributions. A fresh join variable delegates the merge to the solver. A pass constructing a
 merged type directly must perform the corresponding refinement merge itself.
 
@@ -2157,15 +2159,58 @@ type and the target's predicates. It does not justify refinement acquisition by 
 The target and inferred result remain distinct;
 see [Cast targets and inferred views](#cast-targets-and-inferred-views).
 
-At a compact position, positive merging intersects refinement sets and negative merging unions
-them. At a positive position, a side that names no shape contributes no refinements beside a side
-that names one (`CompactType::contributed_refinements`). Compaction inlines every bound a variable
-reaches, so such a side holds variables that no concrete lower bound reaches. Coalesce
-materializes the position from the shape and drops those variables. The side contributes no values
-to the type, and its refinements describe none of the type's values. At a negative position, a
-side that names no shape admits every value, and its refinements are demands that every value of
-the position meets, so both sides contribute. Simplification preserves these positional
-contributions while rewriting variable identities; see [Simplification](#simplification).
+At a compact position, a negative merge unions refinement sets, and a positive merge joins them
+by disjunction. At a positive position, a side that names no shape contributes no refinements
+beside a side that names one (`CompactType::contributed_refinements`). Compaction inlines every
+bound a variable reaches, so such a side holds variables that no concrete lower bound reaches.
+Coalesce materializes the position from the shape and drops those variables. The side contributes
+no values to the type, and its refinements describe none of the type's values. At a negative
+position, a side that names no shape admits every value, and its refinements are demands that
+every value of the position meets, so both sides contribute. Simplification preserves these
+positional contributions while rewriting variable identities; see
+[Simplification](#simplification).
+
+##### A positive merge joins refinements by disjunction
+
+A positive merge of refinement sets 𝐴 and 𝐵 keeps the predicates both sets hold, and adds the
+disjunction of what remains of 𝐴 with what remains of 𝐵 (`CompactType::merge_refinements` in
+`solver/compact.rs`). The result holds of a value of either side.
+
+A side whose leaf of the `Int` chain is narrower than the other side's joins under its range's
+bound. Coalescing settles the position to the widest leaf of the chain (`absorb_uint_ranges`, by
+`0..𝑚 <: 0..𝑛 <: Int` for `𝑚 ≤ 𝑛`), and a side's refinements hold of its own values only. So where
+one side's widest leaf is `0..𝑚` and the other side's is wider, the merge adds `__elem >= 0` and
+`__elem < 𝑚` to the first side's set before joining (`widened_range`, `range_bound`).
+`{0..3 | 𝑝}` and `{Int | 𝑞}` merge to `{Int | (𝑝 and __elem >= 0 and __elem < 3) or 𝑞}`. Without
+the bound, the join would hold of every `Int` where `𝑝` holds. Where the other side holds no
+refinement, the join holds none and the merge adds no bound. The bound for each `𝑚` is built once
+(`Solver::range_bounds`), so every join of the same parts reads the same predicates.
+
+Each remainder is read as a list of disjuncts (`JoinDisjunct`). A remainder that is exactly one
+`or` is that `or`'s operands; any other remainder is one disjunct, the conjunction of its
+predicates. A disjunct's conjuncts are the operands of its parts' `and`s, compared by `Refinement`
+equality, and one disjunct implies another when it holds each of the other's conjuncts.
+
+A disjunct that implies one already in the join adds nothing to it. A disjunct added to the join
+replaces each disjunct that implies it. So a merge with a side whose disjuncts each imply one of
+the other side's returns the other side unchanged, and a cycle of bounds reaches a fixed point. The
+disjuncts keep the order in which the bounds contribute them.
+
+Compaction folds a position's bounds with `CompactType::merge_all`. Inside the fold a join stays
+pending on the position (`CompactType::pending_join`, a `RefinementJoin` that indexes its disjuncts
+by conjunct), and the fold builds the `or` once, when it ends. A position with 𝑛 singleton bounds
+builds one 𝑛-way disjunction, and each implication check reads the index.
+
+Every compaction that reads the same bounds joins them again. A join whose parts have the same
+origins, at the same positions among their predicates' `or` operands, as an earlier join is
+recorded as derived from it (`Solver::joined_by_origins`), so the two share after coalesce
+([Copies of one predicate share after coalesce](#copies-of-one-predicate-share-after-coalesce)).
+
+Subtyping reads a disjunction the same way. When the consumer requires a predicate the producer's
+set lacks, `constrain_refined` supplies it if each disjunct of the producer's set implies a disjunct
+of the required predicate (`entails_structurally`). The solver indexes each required predicate once
+(`Solver::disjunctions_read`). `{Int | __elem == 2} <: {Int | __elem == 1 or __elem == 2}` holds
+with no SMT query.
 
 ##### Semantic entailment as a fallback
 
@@ -3449,7 +3494,11 @@ reads the same entry when it lifts a `let` body's type past its binding:
 | Any other lambda's, loop's or pattern's binder, a `letrec` member, a chain's intermediate | `Join` | `Mapping::Join` |
 
 A kept binder inside a joined binder of the crossing holds one value per value of the joined one,
-so it is joined over as well.
+so it is joined over as well. A kept binder bound to a read of the target is joined over too
+(`InferCtx::read_binders`): its type is the history's value type, so a contribution naming it would
+put into the history a refinement whose type slots hold the history. Such a binder is a read binder
+`mut_read` mints, or a read A-normalization names
+([A read is named while inference runs](mutability.md#a-read-is-named-while-inference-runs)).
 
 A place received through a parameter contributes to its incoming contract. Named parameters
 in one source signature share a group. The contribution crosses the
@@ -3494,7 +3543,8 @@ its refinements are dropped as at any positive position.
 - In a data function's domain, or a function's whose kind is not known to be compute
   (`FunKind::has_data_domain`), there is no join: each value has its own keys. Compaction records
   a `JoinViolation` and coalescing reports `NoJoinOverBinder`.
-- Elsewhere at positive polarity, it is dropped: the join keeps what every value establishes.
+- Elsewhere at positive polarity, it is dropped: the join over the binder's values is the
+  disjunction of the refinement at each value, which no predicate writes out.
 - Elsewhere at negative polarity, as in a compute function's domain, dropping it narrows the type:
   the join of `{𝐷 | 𝑝(𝑟)} ⇒ 𝑉` over `𝑟` accepts only what every value of `𝑟` accepts. Compaction
   does not compute that refinement, so it records a `JoinViolation` and coalescing reports
@@ -4177,9 +4227,9 @@ carrying refinements or witness atoms.
 
 The codomain is joined covariantly once for the whole sum. This loses the association
 between an individual domain and its element type. Record codomains retain common fields;
-refinement joins retain common predicates. Incompatible scalar codomains cannot become an
-untagged union and fail at coalesce. For example, boxing both arms of a conditional does not
-make `box([1, 2]) if flag else box(["a", "b"])` a collection with a valid common
+refinements join by disjunction, as at any positive merge. Incompatible scalar codomains cannot
+become an untagged union and fail at coalesce. For example, boxing both arms of a conditional
+does not make `box([1, 2]) if flag else box(["a", "b"])` a collection with a valid common
 element type.
 
 A consumer requiring a more specific element type must satisfy the resulting type
@@ -4287,6 +4337,12 @@ A name the predicate reads at two types, or only inside a type, has no single ty
 the run. A reference to an outer refinement's element, or to an enclosing function's parameter,
 has nothing to bind it either. In these cases the run does not start, and the refinement is
 dropped.
+
+A join's disjunction is one refinement, so a drop takes it whole. With
+`x: {{a: Int, b: Int} where _.b > 0}` and `y: {{a: Int} where _.a > 0}`, `x if c else y` joins
+at `{a: Int}` with `_.b > 0 or _.a > 0`, and `_.b` reads a field that base does not have.
+Dropping only that disjunct would leave `_.a > 0`, which claims of every value from `x` what
+nothing showed of it.
 
 Two walks keep their predicates as they are. The walk of a discarded generalized definition
 ([Checking a definition alone](#checking-a-definition-alone)) drops its resolved types with
@@ -5235,7 +5291,7 @@ independent of lambda parameter grouping.
 
 Two problems look like they want an obligation of their own, and are not:
 
-* **A mutable variable's value type** is the *join* over its seed and every write, and the join is already the lattice's: every contribution is a *lower* bound of the mutable variable's value variable, and a positive-position read intersects refinement sets, so a refinement survives exactly when every contribution establishes it. Nothing needs to weaken a contribution to get that — the three rules that emit a contribution edge (`MutWrite`, a mutable binding's initializer, and a `Transact` key's seed) each flow theirs in verbatim. The first two are what define a `:=` mutable variable's `V`; the third is the same rule shape one variable over, on the planning-time `Transact`, whose key has its own value variable and is checked long after `V` is concrete. A mutable variable with a single contribution therefore *keeps* its refinement (`x := 1` is a `Mut(1)`), which is correct: it really does hold that value at every position.
+* **A mutable variable's value type** is the *join* over its seed and every write, and the join is already the lattice's: every contribution is a *lower* bound of the mutable variable's value variable, and a positive-position read joins refinement sets: a refinement every contribution establishes survives, and the others join by disjunction ([A positive merge joins refinements by disjunction](#a-positive-merge-joins-refinements-by-disjunction)). Nothing needs to weaken a contribution to get that — the three rules that emit a contribution edge (`MutWrite`, a mutable binding's initializer, and a `Transact` key's seed) each flow theirs in verbatim. The first two are what define a `:=` mutable variable's `V`; the third is the same rule shape one variable over, on the planning-time `Transact`, whose key has its own value variable and is checked long after `V` is concrete. A mutable variable with a single contribution therefore *keeps* its refinement (`x := 1` is a `Mut(1)`), which is correct: it really does hold that value at every position.
 
   A write reaching a mutable variable through a borrowed parameter uses the ordinary
   invariance rule. `emit_apply` preserves an explicit `Borrow` argument's place type and reads
@@ -6016,8 +6072,9 @@ empty branch list; normal lowering does not produce one.
 
 For every branch, the guard must be a subtype of `Bool`, and the body type flows into
 one shared result variable. The result is the arms' join, not a requirement that all
-arm types be equal. Common refinements survive the join; incompatible primitive types
-produce `IncompatibleBounds` at coalesce. Collection arms must also satisfy the domain
+arm types be equal. The arms' refinements join by disjunction
+([A positive merge joins refinements by disjunction](#a-positive-merge-joins-refinements-by-disjunction));
+incompatible primitive types produce `IncompatibleBounds` at coalesce. Collection arms must also satisfy the domain
 rules in [The domain join needs `box`](#the-domain-join-needs-box).
 
 A structural match additionally carries a scrutinee and patterns:
