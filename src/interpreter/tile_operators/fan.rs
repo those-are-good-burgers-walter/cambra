@@ -3470,7 +3470,11 @@ mod tests {
     impl TileProducer for Scripted {
         impl_producer_base!();
 
-        fn add_inspect_children(&self, node: InspectNode, _opts: &VizOptions) -> InspectNode {
+        fn add_inspect_children(
+            &self,
+            node: InspectNode,
+            _walk: &mut Inspection<'_>,
+        ) -> InspectNode {
             node
         }
 
