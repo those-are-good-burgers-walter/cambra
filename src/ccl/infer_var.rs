@@ -1037,7 +1037,7 @@ pub(crate) fn enforce_bound_scope(
         assert!(
             free.is_empty(),
             "a bound naming witness(es) {free:?} free was recorded on ?{}, which no binder of \
-             theirs scopes over: `{}` ({side})",
+             theirs scopes over: `{:?}` ({side})",
             holder.uid,
             bound.ty,
         );
@@ -1047,14 +1047,14 @@ pub(crate) fn enforce_bound_scope(
         if instance {
             panic!(
                 "open bound recorded on an instance of ?{}: `{open:?}` is free in the {side} bound \
-                 `{}` and is not in the instance's context {:?}",
+                 `{:?}` and is not in the instance's context {:?}",
                 holder.uid,
                 bound.ty,
                 bound.self_subst.instance_context(holder).telescope(),
             );
         }
         panic!(
-            "open bound recorded on ?{}: `{open:?}` is free in the {side} bound `{}` once \
+            "open bound recorded on ?{}: `{open:?}` is free in the {side} bound `{:?}` once \
              the edge's substitutions act, and is not in the holder's telescope {:?} — the \
              bound left its binder's scope without a mediating discharge (see \
              type-inference.md, \"The invariant\")",

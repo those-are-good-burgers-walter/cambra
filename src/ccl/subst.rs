@@ -1511,22 +1511,6 @@ impl Subst {
             || self.elims.iter().any(|e| elim_acts_on(solver, e, v))
     }
 
-    /// Whether this substitution, as the variable side of an edge, discharges a term or
-    /// witness binder. The edge then relates `v[σ]`, an instance of `v`,
-    /// (`src/ccl/design/type-inference.md`, "An edge through a discharge is a fact about an
-    /// instance").
-    pub(crate) fn discharges_instance_of(&self, v: &crate::ccl::infer_var::InferVar) -> bool {
-        self.binders.iter().any(|(k, m)| {
-            matches!(m, Mapping::Discharge(_) | Mapping::Let(_)) && binder_acts_on(k, v)
-        }) || self
-            .elims
-            .iter()
-            .any(|e| matches!(e, Elim::Top(_) | Elim::Kind(..)))
-            || self
-                .witness_mappings()
-                .any(|(_, m)| matches!(m, WitnessMapping::Discharge(_)))
-    }
-
     /// The free names introduced by the substitution's images, including its witness half.
     /// A type-let exit's image reads through the exits on which it depends.
     fn instance_reads(&self) -> impl Iterator<Item = Name> + '_ {

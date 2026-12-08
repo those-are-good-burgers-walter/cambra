@@ -1302,12 +1302,6 @@ fn distinct_data_domains(
     };
     let mut seen: Vec<Seen> = Vec::new();
     for low in lows {
-        // A bound on an instance of the holder bounds that instance, which is another type
-        // (`src/ccl/design/type-inference.md`, "An edge through a discharge is a fact about an
-        // instance"), so it joins with nothing the holder holds.
-        if low.self_subst.discharges_instance_of(holder) {
-            continue;
-        }
         let Type::Fun {
             fun_kind: fun_kind @ FunKind::Data(..),
             domain,
