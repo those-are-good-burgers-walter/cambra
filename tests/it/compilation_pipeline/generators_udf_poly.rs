@@ -830,6 +830,56 @@ fn an_error_the_enclosing_definition_causes_is_reported_in_its_body(#[case] resu
     assert_eq!(inference_error_sites(&code), ["g"]);
 }
 
+#[rstest]
+#[timeout(Duration::from_secs(10))]
+#[case::different_widths("(4, 5, 6)", "Tuples of different widths meet")]
+#[case::different_field_types(r#"(4, "s")"#, "The values that meet here have no common type")]
+fn a_projection_in_an_unused_call_still_checks_the_whole_join(
+    #[case] argument: &str,
+    #[case] diagnostic: &str,
+) {
+    let code = indoc! {"
+        def g(c, a, b):
+            x = a if c else b
+            x.0
+        def f(unused):
+            g(True, (2, 3), ARGUMENT)
+        1
+    "};
+    check_compile_error(&code.replace("ARGUMENT", argument), diagnostic);
+}
+
+#[test]
+fn a_result_annotation_does_not_hide_a_conflicting_join_in_an_unused_call() {
+    check_compile_error(
+        indoc! {r#"
+            def g(c, a, b) => {x: Int}:
+                a if c else b
+            def f(unused):
+                g(True, (x=2, y=3), (x=4, y="s"))
+            1
+        "#},
+        "The values that meet here have no common type",
+    );
+}
+
+#[test]
+fn a_nested_definition_checks_its_captured_argument_in_an_unused_call() {
+    check_compile_error(
+        indoc! {r#"
+            def outer(a):
+                def nested(flag):
+                    b = a if flag else "s"
+                    flag
+                1
+            def f(unused):
+                outer(2)
+            1
+        "#},
+        "The values that meet here have no common type",
+    );
+}
+
 // A use that shares another use's specialization reports that specialization's error
 // too: both calls instantiate `f` at the same types, so the second reuses the first's
 // clone, and each call is a use whose types fail the body.
