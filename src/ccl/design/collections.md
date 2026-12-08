@@ -63,6 +63,8 @@ A data-function type `𝐷 |=> 𝑉` lowers to `(k: 𝐷) ⤇ 𝑉` under a fres
 - A bare `_` domain gets a funkind hole (`FunKind::data_hole`), which normalization replaces with
   a fresh data funkind at each occurrence, plain or a sum. A lowered annotation is cloned by every
   use of an alias, so the hole is a marker rather than a variable the uses would share.
+  An exact binding annotation can take the initializer's known collection kind with its domain.
+  The kind binds the witnesses that domain can read.
 - Any written domain, a type parameter included, gets a plain collection's funkind.
 - An instance's associated type closes its funkind holes to a plain collection's
   (`close_kind_holes` in `lower/traits.rs`).

@@ -1051,8 +1051,7 @@ fn complete_annotation(solver: &mut Solver, ann: &Type, inferred: &Type) -> Type
             complete_annotation(solver, base, inferred.peel_refinements()),
             refinements.clone(),
         ),
-        // Kind and capabilities are the annotation's claims. Completion chooses a binder
-        // presentation for its result without changing those claims.
+        // Complete the unspecified parts while retaining the annotation's claims.
         (
             Type::Fun {
                 binder: an,
@@ -1063,6 +1062,7 @@ fn complete_annotation(solver: &mut Solver, ann: &Type, inferred: &Type) -> Type
             },
             Type::Fun {
                 binder: inn,
+                fun_kind: inferred_kind,
                 domain: id,
                 codomain: ic,
                 ..
@@ -1097,6 +1097,14 @@ fn complete_annotation(solver: &mut Solver, ann: &Type, inferred: &Type) -> Type
                 crate::ccl::Ids::Fresh,
             );
             let cod = complete_annotation(solver, &declared, &inferred);
+            // A data-kind hole accepts the initializer's collection kind. Its domain
+            // can already refer to the witnesses bound by that kind.
+            let fun_kind = match fun_kind {
+                FunKind::Var(k) if k.is_hole() && inferred_kind.resolved_in(solver).is_data() => {
+                    inferred_kind
+                }
+                _ => fun_kind,
+            };
             Type::Fun {
                 codomain: Box::new(crate::ccl::subst::close_at_binder(
                     solver,
