@@ -3026,12 +3026,41 @@ impl InferCtx {
                 template,
                 operands: operands
                     .iter()
-                    .map(|e| crate::ccl::ty::HeldTerm::new((*e).duplicate()))
+                    .map(|operand| {
+                        crate::ccl::ty::HeldTerm::new(self.copy_refinement_operand(operand))
+                    })
                     .collect(),
             });
         }
         obligation.assume(&self.assumptions);
         TraitDemand { obligation, wanted }
+    }
+
+    /// A deferred result refinement reads the value that reached this operand.
+    /// Carry atomic scope exits into the copy while those definitions are in scope.
+    fn copy_refinement_operand(&mut self, operand: &Expr) -> Expr {
+        use crate::ccl::free_names::{VALUE_READS, names};
+
+        let mut operand = operand.duplicate();
+        let mut reads = names(&operand, VALUE_READS);
+        for name in self.telescope.iter() {
+            if !reads.contains(name) {
+                continue;
+            }
+            let Some(ScopeExit::Discharge(definition)) =
+                self.scope_exits.get(name).and_then(|exits| exits.last())
+            else {
+                continue;
+            };
+            let exit = Subst::let_exit(name.clone(), Rc::clone(definition));
+            if !exit.has_lets() {
+                operand = exit
+                    .copying(crate::ccl::Ids::Fresh)
+                    .apply_expr_in(&mut self.solver, &operand);
+                reads = names(&operand, VALUE_READS);
+            }
+        }
+        operand
     }
 
     pub(super) fn emit_trait_obligation(
