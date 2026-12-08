@@ -3711,12 +3711,16 @@ impl Project<'_> {
             self.values.insert(variable.uid, value.clone());
             return value;
         }
+        let mut indices = HashSet::new();
         let scope: Vec<_> = scheme_indices(variable, self.definition, self.omitted_indices)
             .filter(|n| {
+                // An opaque name is in scope for the whole body and is entered again
+                // at its let. Both entries denote the same value, under one index.
                 // A variable standing for a binder's type cannot be indexed by a
                 // value whose domain is the variable itself.
-                !matches!(self.solver.binder_domains.get(n), Some(Type::Infer(domain))
-                    if self.reduction.representative(domain).uid == variable.uid)
+                indices.insert(*n)
+                    && !matches!(self.solver.binder_domains.get(n), Some(Type::Infer(domain))
+                        if self.reduction.representative(domain).uid == variable.uid)
             })
             .cloned()
             .collect();
@@ -7798,6 +7802,33 @@ mod tests {
             poly.function_kinds.parameters.len(),
             usize::from(reads_kind)
         );
+    }
+
+    #[test]
+    fn a_family_has_one_index_for_a_reentered_binder() {
+        let solver = &mut Solver::new();
+        let index = Name::fresh("index");
+        let domain = Type::UIntRange(3);
+        solver.binder_domains.insert(index.clone(), domain.clone());
+        let telescope = Telescope::empty().extended(index.clone()).extended(index);
+        let family = Type::Infer(InferVar::fresh_in(solver, 1, &telescope));
+        let scheme = PolyScheme::poly(0, Type::Tuple(vec![family])).generalize(solver);
+        let poly = &scheme.polymorphic;
+        let [parameter] = &poly.params[..] else {
+            panic!("expected one type family");
+        };
+        assert_eq!(
+            parameter.kind.family_domains(),
+            Some(std::slice::from_ref(&domain))
+        );
+        let Type::Tuple(parts) = &poly.body else {
+            panic!("expected the tuple signature");
+        };
+        let [Type::FamilyApp(app)] = &parts[..] else {
+            panic!("expected one family application");
+        };
+        assert_eq!(app.args.len(), 1);
+        assert_eq!(app.param, parameter.param);
     }
 
     #[test]
