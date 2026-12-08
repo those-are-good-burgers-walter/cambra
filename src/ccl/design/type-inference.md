@@ -1799,11 +1799,9 @@ payloads
 ([An unobservable arm payload is pinned to what its uses require](#an-unobservable-arm-payload-is-pinned-to-what-its-uses-require)):
 the scrutinee stands for what the uses supply, so its payloads are parameters of the definition.
 
-Ordinary calls from a discarded definition check against the callee's instantiated contract.
-Their resolved types supply the parameter types and capabilities for the place checks. A held
-predicate can still need a specialization because its calls can become part of an executable
-type. The planner registers these specializations for reuse. Only a surviving use makes one
-part of a surviving outer binding.
+Calls from discarded code are checked too. They can specialize an outer generalized binding to
+test the callee's demands against the arguments. Those specializations remain registered for memo
+reuse, but they are not spliced into a surviving outer let unless a surviving use references them.
 
 Three frame fields carry these decisions:
 
@@ -1813,16 +1811,20 @@ Three frame fields carry these decisions:
 | `Specialization::referenced` | The specialization must be retained when its let is rebuilt |
 | `inside_discarded` | The frame was created inside a subtree that will itself be discarded |
 
+Discarded uses do register clones; registration and splice liveness are separate.
+
 `inside_discarded` is a property recorded when the frame is created, not a saved scope depth.
 The re-entrant specialization walk truncates the scope stack, so a depth comparison would
 misclassify frames pushed inside a discarded clone.
 
 The walk runs in release builds on every generalized definition. A top-level definition costs one
 coalesce beyond its specializations. A nested definition is checked alone once per walk of its
-enclosing definition, because its types can depend on that walk. This includes the enclosing
-definition's own check and each of its executable specializations. Checking a discarded call
-uses its contract directly, so it adds no walk of the callee's body. Repeated diagnostics are
-deduplicated.
+enclosing definition, because its types can depend on that walk: once in each of the enclosing
+definition's specializations, and once in the enclosing definition's own check alone. The walks
+therefore multiply with depth. In a chain of nested definitions each used once, a definition at
+depth 𝑑 is walked 2^𝑑 times. Repeated
+diagnostics are deduplicated. Memo registration avoids cloning an outer callee independently for
+every dead use, but it does not remove the general specialization-growth problem.
 
 Stamping replaces a rejected use with `TypedExprNode::Error` at the same `NodeId`.
 The placeholder has no reference to the generalized binding removed when the let is rebuilt.

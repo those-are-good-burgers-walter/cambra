@@ -176,10 +176,10 @@ pub(super) struct CoalesceCtx {
     /// definition, resolved for its diagnostics and then dropped
     /// ([`typecheck_discarded_definition`]).
     ///
-    /// Ordinary calls use their contracts here. Uses in held terms can still need a
-    /// specialization. These are registered for sharing and marked unreferenced
-    /// ([`Specialization::referenced`]) unless their frame is being dropped too
-    /// ([`SpecializeFrame::inside_discarded`]).
+    /// A specialization minted while this holds serves a use that is about to be
+    /// dropped, so it is registered — the memo is what stops the walk re-cloning —
+    /// but marked unreferenced ([`Specialization::referenced`]) unless its own
+    /// frame is being dropped too ([`SpecializeFrame::inside_discarded`]).
     ///
     /// Deliberately *not* a `scope` depth. A depth answers "is this frame outside
     /// the discarded subtree" only while the stack grows monotonically, and
@@ -388,7 +388,7 @@ enum UseDecision {
     Failed,
     /// The use raised an error that stops its specialization, which the stamp pass reports.
     Refused,
-    /// The instantiated scheme checks this use in a discarded definition.
+    /// The scheme checks this use in a discarded definition with an abstract borrowed input.
     CheckedByContract,
     /// Constraint emission failed in a specialization. The stamp pass attributes the errors
     /// alongside the errors of the original definition.
@@ -642,9 +642,14 @@ struct Specialization {
     def: Expr,
     /// Whether a use that **survives** refers to this specialization.
     ///
-    /// A predicate can be planned while a discarded subtree is walked. Its clone
-    /// stays in the memo so a surviving use can share it. Splicing before a
-    /// surviving use refers to the clone would keep a definition nothing reads.
+    /// A use inside a discarded subtree still needs a clone — pinning and
+    /// coalescing it is what typechecks the call — but the `let` it would splice
+    /// outlives the subtree its only use is in, so splicing would leave the
+    /// program a definition nothing references. Splitting that from the memo is
+    /// what lets the clone be *shared*: declining to register instead made every
+    /// dead use re-clone and re-coalesce its callee, which compounds through a
+    /// call chain (see `src/ccl/design/type-inference.md`,
+    /// "Checking a definition alone").
     ///
     /// False at mint for a discarded use; a later surviving use that *hits* this
     /// entry sets it, because sharing the clone is exactly what makes it live.
@@ -4507,14 +4512,6 @@ pub(super) fn specialize_use(
         ctx.plan.reject(definition, use_expr, UseDecision::Failed);
         return;
     };
-    // Emission checked a discarded call by instantiating the callee's scheme.
-    // A held predicate may reach executable types, where its calls still need code.
-    if ctx.discarding && ctx.in_held == 0 {
-        ctx.plan
-            .uses
-            .insert(use_expr.node_id(), UseDecision::CheckedByContract);
-        return;
-    }
     // The specialization key: what decides whether this use may share an
     // existing clone. Read off the live graph *before* the pin, exactly as every
     // other use's is, so both sides of the comparison below are one procedure at
@@ -5346,13 +5343,7 @@ fn stamp_use(solver: &mut Solver, use_expr: &mut Expr, frame_idx: usize, ctx: &m
         UseDecision::Refused => {}
         UseDecision::CheckedByContract => {
             debug_assert!(ctx.discarding);
-            // The place checks also read discarded definitions. Give them the
-            // instantiated callee's parameter types and latent capabilities.
-            if let Ok(ty) = resolve_var_type(solver, &use_expr.ty) {
-                use_expr.ty = ty;
-                return;
-            }
-            report_failed_use(solver, use_expr, frame_idx, ctx);
+            return;
         }
         UseDecision::EmissionFailed(errors) => {
             let ScopeEntry::Generalized(frame) = &mut ctx.scope[frame_idx] else {
@@ -6045,8 +6036,9 @@ fn blamed_use(held: &HeldError, all: &[HeldError]) -> Option<NodeId> {
 /// written. `level` is the enclosing `let`'s level, and the definition — like
 /// every `let` RHS — was emitted one deeper (`in_let_rhs`).
 ///
-/// `assumptions` is the definition's `requires` clause, in scope while it is walked.
-/// Its type parameters stay opaque when a use reads an instantiated contract at them.
+/// `assumptions` is the definition's `requires` clause, in scope while it is walked:
+/// its type parameters stay opaque here, so a use inside it can specialize another
+/// generic definition at them.
 fn typecheck_discarded_definition(
     solver: &mut Solver,
     def: &mut Expr,
@@ -6329,7 +6321,7 @@ fn collect_param_spelling(
 
 /// Counts the clones [`specialize_use`] makes of a generalized definition, one per memo miss,
 /// so a test can bound how they grow with a program's shape
-/// (`a_dead_call_chain_checks_without_clones`).
+/// (`a_dead_call_chain_clones_once_per_definition`).
 ///
 /// Thread-local, because `cargo test` runs tests concurrently in one process.
 #[cfg(test)]
@@ -6869,7 +6861,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_call_in_a_discarded_definition_checks_from_its_contract() {
+    fn a_specialization_reemits_an_open_use_in_a_discarded_definition() {
         let reemitted = super::clone_probe::count_reemitted_discarded(|| {
             inference_clones(indoc::indoc! {"
                 def id(x):
@@ -6879,7 +6871,7 @@ mod tests {
                 1
             "});
         });
-        assert_eq!(reemitted, 0);
+        assert_eq!(reemitted, 1);
     }
 
     #[test]
@@ -7650,9 +7642,17 @@ mod tests {
         assert_eq!(reemitted, 1);
     }
 
-    /// The uses in a never-called chain check from their instantiated contracts.
+    /// A never-called call chain is cloned once per definition, so its clones grow with its
+    /// length, not with its call sites.
+    ///
+    /// A use inside a discarded subtree specializes like any other, and the memo is what stops
+    /// it re-cloning the callee. That memo is separate from the decision of what to splice
+    /// ([`Specialization::referenced`](super::Specialization)), and declining to register a
+    /// specialization whose use is about to be dropped makes a clone per dead call site. The
+    /// chain `aᵢ = λx. aᵢ₋₁(x) + aᵢ₋₁(x)` doubles the call sites at every level, so that clones
+    /// exponentially in its length.
     #[test]
-    fn a_dead_call_chain_checks_without_clones() {
+    fn a_dead_call_chain_clones_once_per_definition() {
         // `a1 … a{depth}`, each calling its predecessor twice, and `f` calling the last, never
         // applied.
         let chain = |depth: usize| {
@@ -7666,16 +7666,21 @@ mod tests {
         for depth in [3, 6] {
             let clones = inference_clones(&chain(depth));
             assert_eq!(
-                clones, 0,
-                "typechecking a never-called chain {depth} deep made {clones} clones"
+                clones, depth,
+                "typechecking a never-called chain {depth} deep made {clones} clones: the \
+                 specialization memo is not being shared across uses inside the discarded \
+                 subtree"
             );
         }
     }
 
-    /// Each live definition has one specialization at the concrete input. The open calls
-    /// traversed while checking each definition alone use their contracts.
+    /// A call graph whose definitions each call the next twice, at the variables the caller
+    /// leaves open, is cloned once per definition: every such use inside a definition checked
+    /// alone reads alike, so its callee's clone is shared (`src/ccl/design/type-inference.md`,
+    /// "A use shares the clone its pins answer alike"). Unshared, each use cloned its callee and
+    /// each clone its own callees, which doubled the clones per level.
     #[test]
-    fn a_live_call_chain_clones_once_per_definition() {
+    fn a_call_graph_used_at_open_variables_clones_once_per_definition() {
         // `f0 … f{depth}`, each applying its predecessor twice, and a call of the last.
         let graph = |depth: usize| {
             let mut s = String::from("f0 = \\x -> x\n");
@@ -7685,9 +7690,16 @@ mod tests {
             s.push_str(&format!("f{depth}(1)\n"));
             s
         };
-        for depth in [2, 4] {
-            assert_eq!(inference_clones(&graph(depth)), depth + 1);
-        }
+        // Each level adds the definition's clone at the caller's open variables and its clone
+        // at `Int`.
+        let (shallow, deep) = (inference_clones(&graph(2)), inference_clones(&graph(4)));
+        assert_eq!(
+            deep - shallow,
+            4,
+            "two more levels of the call graph made {} more clones ({shallow} at depth 2, \
+             {deep} at depth 4): uses at open variables are not sharing their callee's clone",
+            deep - shallow,
+        );
     }
 
     /// Across separate call sites, one concrete answer to a generalized definition needs
@@ -7816,8 +7828,12 @@ mod tests {
     /// Typechecking a dead definition must not resurrect it, and must not
     /// resurrect what it *calls* either.
     ///
-    /// `f` is resolved for its diagnostics and dropped ([`typecheck_discarded_definition`]).
-    /// Its use of `g` checks from the contract. Both bindings vanish and the result is `1`.
+    /// `f` is dead, so it is resolved for its diagnostics and dropped
+    /// ([`typecheck_discarded_definition`]) — and that walk reaches `f`'s use of
+    /// `g`, whose frame is still in scope beneath it. Specializing there is what
+    /// typechecks the call, but registering the specialization would splice a
+    /// definition into the surviving program whose only use is the one being
+    /// dropped. Both bindings must vanish: the program is `1`.
     #[test]
     fn a_dead_definitions_calls_splice_no_specialization() {
         // let g = λx. x + 1 in let f = λa. g(1) in 1
@@ -7858,9 +7874,20 @@ mod tests {
         );
     }
 
-    /// Checking the nested `h` in a discarded `f` leaves only the live use of `g`.
+    /// Splice-liveness is a property of the *frame*, not of a position in the scope
+    /// stack: a binding created inside the discarded subtree is dropped with it, so
+    /// its splices are moot, while one that outlives the subtree must not gain a
+    /// binding nothing references.
+    ///
+    /// Dead `f` contains `h`, used inside `f`, which calls the live `g`. `h` is
+    /// created inside the discarded walk, so its specialization splices as usual —
+    /// which is what carries the `g` call into a clone at all; `g` outlives the walk,
+    /// so the specialization minted there is registered but not spliced. `g` is
+    /// separately live at one type, so exactly one specialization survives. Marking
+    /// `h`'s level unreferenced too would leave `h` looking dead and get its
+    /// definition walked a second time.
     #[test]
-    fn a_nested_discarded_call_leaves_only_the_live_specialization() {
+    fn splice_liveness_follows_the_frame_not_the_scope_depth() {
         // let g = λx. x + 1 in let f = λa. (let h = λb. g(b) in h(2)) in g(5)
         let g = TypedExpr::lambda(
             "x",
