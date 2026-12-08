@@ -4101,6 +4101,23 @@ mod tests {
     }
 
     #[test]
+    fn a_forwarded_box_uses_its_own_witness_in_the_contract() {
+        let poly = infer_definition_scheme(
+            indoc::indoc! {"
+                pub def f(n: Int) => _ |=> Int:
+                    def g(p: Int) => _ |=> Int:
+                        box([1, 2, 3])
+                    g(n)
+            "},
+            "f",
+        );
+        assert!(poly.subtypes.iter().all(|premise| {
+            !matches!(premise.lower, Type::WitnessRef(_))
+                && !matches!(premise.upper, Type::WitnessRef(_))
+        }));
+    }
+
+    #[test]
     fn a_boxed_result_contract_prints_its_substitutions() {
         let (program, checked, mut contracts) = infer_module_contracts(indoc::indoc! {r#"
             c: Bool = True

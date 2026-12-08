@@ -33,7 +33,7 @@ use crate::ccl::{
 pub(crate) struct Reads {
     /// Read the names a node's type slots read, as well as its term's.
     pub types: bool,
-    /// Read the names an unresolved slot's telescope allows its type to mention.
+    /// Read the names a solver type or kind can mention under its telescope.
     pub unresolved: bool,
     /// Count the target of a `Feed`, `Define` or `MutWrite`, a place the write names.
     pub writes: bool,
@@ -371,15 +371,7 @@ impl<'m> Walk<'m> {
             return;
         }
         match ty {
-            Type::Infer(v) if self.reads.unresolved => {
-                if let Ask::Among { live, out } = &mut self.ask {
-                    out.extend(live.iter().filter(|name| v.telescope.contains(name)).cloned());
-                } else {
-                    for name in v.telescope.iter() {
-                        self.read(name);
-                    }
-                }
-            }
+            Type::Infer(v) if self.reads.unresolved => self.read_telescope(&v.telescope),
             // A bounded annotation binds nothing, so what its bound reads, it reads.
             Type::BoundedHole(t) => self.ty(t),
             Type::Base(_)
@@ -445,6 +437,11 @@ impl<'m> Walk<'m> {
                 codomain,
                 capabilities,
             } => {
+                if self.reads.unresolved
+                    && let crate::ccl::ty::FunKind::Var(kind) = fun_kind
+                {
+                    self.read_telescope(&kind.telescope);
+                }
                 // A witness binder binds no term name.
                 for w in fun_kind.witnesses() {
                     for t in w.types() {
@@ -488,6 +485,16 @@ impl<'m> Walk<'m> {
             Type::Let(l) => {
                 self.held(&l.definition, false);
                 self.under(std::iter::once(&l.name), |w| w.ty(&l.body));
+            }
+        }
+    }
+
+    fn read_telescope(&mut self, telescope: &crate::ccl::infer_var::Telescope) {
+        if let Ask::Among { live, out } = &mut self.ask {
+            out.extend(live.iter().filter(|name| telescope.contains(name)).cloned());
+        } else {
+            for name in telescope.iter() {
+                self.read(name);
             }
         }
     }

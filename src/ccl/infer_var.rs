@@ -1022,7 +1022,7 @@ pub(crate) fn enforce_bound_scope(
     // bound on an instance may name the witnesses the instance may name.
     if cfg!(debug_assertions) {
         let context = instance.then(|| bound.self_subst.instance_context(holder));
-        let free: Vec<_> = crate::ccl::ty::free_witness_refs(&bound.ty, &[])
+        let free: Vec<_> = crate::ccl::ty::free_witness_refs_in(solver, &bound.ty, &[])
             .into_iter()
             .filter(|w| {
                 !bound.ty_subst.maps_witness(w)

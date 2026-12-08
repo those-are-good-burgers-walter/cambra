@@ -10491,7 +10491,30 @@ pub fn has_free_witness_ref(ty: &Type, in_scope: &[WitnessId]) -> bool {
 /// it just as much, and reading only the whole misses it. Every free occurrence is
 /// reported, in first-encounter order, without duplicates.
 pub fn free_witness_refs(ty: &Type, in_scope: &[WitnessId]) -> Vec<WitnessId> {
-    fn go(ty: &Type, scope: &mut Vec<WitnessId>, found: &mut Vec<WitnessId>) {
+    free_witness_refs_with(ty, in_scope, None)
+}
+
+/// Free witnesses when live function kinds also bind their known witness names.
+pub(crate) fn free_witness_refs_in(
+    solver: &Solver,
+    ty: &Type,
+    in_scope: &[WitnessId],
+) -> Vec<WitnessId> {
+    free_witness_refs_with(ty, in_scope, Some(solver))
+}
+
+fn free_witness_refs_with(
+    ty: &Type,
+    in_scope: &[WitnessId],
+    solver: Option<&Solver>,
+) -> Vec<WitnessId> {
+    fn go<'ty>(
+        ty: &'ty Type,
+        scope: &mut Vec<WitnessId>,
+        kinds: &mut Vec<&'ty FunKindVar>,
+        solver: Option<&Solver>,
+        found: &mut Vec<WitnessId>,
+    ) {
         match ty {
             // Free iff it names no binder in scope. Testing the **name** rather than
             // "is there a sum somewhere above" is what makes this catch the real error:
@@ -10499,7 +10522,11 @@ pub fn free_witness_refs(ty: &Type, in_scope: &[WitnessId]) -> Vec<WitnessId> {
             Type::WitnessRef(w) => {
                 // **Bound iff it names a binder in scope.** A reference is a name, so this
                 // is name membership and nothing else.
-                if !scope.contains(w) && !found.contains(w) {
+                if !scope.contains(w)
+                    && !found.contains(w)
+                    && !solver
+                        .is_some_and(|solver| kinds.iter().any(|kind| kind.may_bind(solver, w)))
+                {
                     found.push(*w);
                 }
             }
@@ -10515,19 +10542,36 @@ pub fn free_witness_refs(ty: &Type, in_scope: &[WitnessId]) -> Vec<WitnessId> {
                 let base = scope.len();
                 for w in ws.iter() {
                     for t in w.types() {
-                        go(t, scope, found);
+                        go(t, scope, kinds, solver, found);
                     }
                     scope.push(*w.id());
                 }
-                go(domain, scope, found);
-                go(codomain, scope, found);
+                go(domain, scope, kinds, solver, found);
+                go(codomain, scope, kinds, solver, found);
                 scope.truncate(base);
             }
-            other => other.walk_children(|c| go(c, scope, found)),
+            Type::Fun {
+                fun_kind: FunKind::Var(kind),
+                domain,
+                codomain,
+                ..
+            } if solver.is_some() => {
+                kinds.push(kind);
+                go(domain, scope, kinds, solver, found);
+                go(codomain, scope, kinds, solver, found);
+                kinds.pop();
+            }
+            other => other.walk_children(|c| go(c, scope, kinds, solver, found)),
         }
     }
     let mut found = Vec::new();
-    go(ty, &mut in_scope.to_vec(), &mut found);
+    go(
+        ty,
+        &mut in_scope.to_vec(),
+        &mut Vec::new(),
+        solver,
+        &mut found,
+    );
     found
 }
 
@@ -12324,6 +12368,25 @@ mod tests {
             !has_free_witness_ref(&rebuilt, &[]),
             "the rebuilt domain's witness is bound by the rebuilt sum, got {rebuilt}"
         );
+    }
+
+    #[test]
+    fn a_live_function_kind_binds_only_its_own_witness_names() {
+        use crate::ccl::infer_var::Telescope;
+
+        let solver = &mut Solver::new();
+        let kind = FunKindVar::fresh(solver, 0, &Telescope::empty());
+        let candidate = Witness::mint(TypeKind::Enumerated(vec![Type::UIntRange(3)]));
+        kind.record(solver, FunKind::Data(Some(Rc::new(vec![candidate]))), true);
+        let bound = kind.binder_id_at(solver, 0);
+        let outside = *Witness::mint(TypeKind::Type).id();
+        let ty = Type::fun_binding(
+            FunBinder::None,
+            Type::WitnessRef(bound),
+            Type::WitnessRef(outside),
+            FunKind::Var(kind),
+        );
+        assert_eq!(free_witness_refs_in(solver, &ty, &[]), [outside]);
     }
 
     use crate::ccl::{BinOpKind, CompareKind, Name};

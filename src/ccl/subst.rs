@@ -7073,6 +7073,24 @@ fn assert_one_mapping(a: &Subst, b: &Subst, k: &Binder, through: &Mapping) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_substitution_can_act_on_an_unresolved_function_kind() {
+        use crate::ccl::infer_var::Telescope;
+        use crate::ccl::ty::{FunKind, FunKindVar};
+
+        let solver = &mut Solver::new();
+        let source = Name::fresh("source");
+        let image = Name::fresh("image");
+        let int = Type::Base(crate::ccl::BaseType::Int);
+        let scope = Telescope::empty().extended(source.clone());
+        let kind = FunKind::Var(FunKindVar::fresh(solver, 0, &scope));
+        let function = Type::fun_binding(FunBinder::None, int.clone(), int.clone(), kind);
+
+        let rename = Subst::rename(source, image);
+        assert!(!rename.acting_on_type(&function).is_id());
+        assert!(rename.acting_on_type(&int).is_id());
+    }
+
     /// `{Int | __elem == 𝑛}`.
     fn singleton_of(n: &Name) -> Type {
         Type::refined_one(

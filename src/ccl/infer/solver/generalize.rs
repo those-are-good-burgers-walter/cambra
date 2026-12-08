@@ -2752,8 +2752,8 @@ fn projected_type_aliases(
             if !class.iter().any(|v| families.contains_key(v)) {
                 continue;
             }
-            // Earlier declarations and closed types can serve as definitions.
-            // Check all the reads of the view, including substitution payloads.
+            // A definition can use earlier declarations, closed types, and witnesses
+            // bound in the family's scope. Include the reads of substitution payloads.
             let mut anchors = Vec::new();
             for &vertex in &class {
                 let endpoint = &graph.vertices[vertex];
@@ -2783,6 +2783,7 @@ fn projected_type_aliases(
                     }
                     None if endpoint.frame.is_id()
                         && (closed_witness(&endpoint.ty)
+                            || matches!(endpoint.ty, Type::WitnessRef(_))
                             || matches!(&endpoint.ty, Type::CollectionProjection(p)
                             if p.part == crate::ccl::ty::CollectionPart::Keys
                                 && free_witnesses(&p.term).is_empty())) =>
@@ -2816,6 +2817,17 @@ fn projected_type_aliases(
                         return false;
                     }
                     let frame = &graph.vertices[vertex].frame;
+                    if let Type::WitnessRef(witness) = &graph.vertices[vertex].ty {
+                        let closed = crate::ccl::infer::solver::Closed::default();
+                        return frame.is_id()
+                            && scopes.iter().any(|scope| match scope {
+                                WitnessScope::Binders(binders) => binders.contains(witness),
+                                WitnessScope::Kind(kind) => {
+                                    kind.is_quantified()
+                                        && kind.named_binder_ids(&closed).contains(witness)
+                                }
+                            });
+                    }
                     if frame.is_id() {
                         scopes == anchor_scopes
                     } else if bindings[&id].indices.is_empty() {
