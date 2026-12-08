@@ -1760,21 +1760,24 @@ impl std::fmt::Debug for InferError {
             InferError::ExceptTakesPart {
                 clause,
                 raised,
-                at_bound: true,
-            } => write!(
-                f,
-                "this call fails its `CatchableBy` bound because `except {clause}` would catch \
-                 some exceptions of type `{raised}` and leave others"
-            ),
-            InferError::ExceptTakesPart {
-                clause,
-                raised,
-                at_bound: false,
-            } => write!(
-                f,
-                "this `except {clause}` would catch some exceptions of type `{raised}` and not \
-                 others; catch a type holding all of `{raised}`, and test the value in the clause"
-            ),
+                at_bound,
+            } => {
+                if *at_bound {
+                    f.write_str("this call fails its `CatchableBy` bound because ")?;
+                }
+                write!(
+                    f,
+                    "this `except {clause}` would catch some exceptions of type `{raised}` \
+                     and leave others"
+                )?;
+                if !*at_bound {
+                    write!(
+                        f,
+                        ". Catch a type holding all of `{raised}` and test the value in the clause"
+                    )?;
+                }
+                Ok(())
+            }
             InferError::ExceptAroundEveryRaise {
                 clause,
                 top,

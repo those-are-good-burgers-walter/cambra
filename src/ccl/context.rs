@@ -4090,7 +4090,10 @@ mod tests {
             "call",
         );
         let Type::Fun {
-            domain, codomain, ..
+            domain,
+            codomain,
+            capabilities: call_capabilities,
+            ..
         } = &poly.body
         else {
             panic!("expected a function");
@@ -4104,7 +4107,22 @@ mod tests {
                 unreachable!("the first component has no earlier binders")
             })
             .expect("the first parameter of call");
-        assert!(matches!(callback, Type::Fun { .. }), "{poly:?}");
+        let Type::Fun {
+            capabilities: callback_capabilities,
+            ..
+        } = callback
+        else {
+            panic!("expected a callback function in {poly:?}");
+        };
+        let callback_clause = callback_capabilities
+            .stated_set()
+            .expect("the callback has a capability clause");
+        let call_clause = call_capabilities
+            .stated_set()
+            .expect("the calling function has a capability clause");
+        assert_eq!(callback_clause.params, call_clause.params);
+        assert_eq!(call_clause.params.len(), 2);
+        assert!(poly.capability_scheme.is_empty());
     }
 
     #[test]

@@ -2585,7 +2585,13 @@ impl InferCtx {
         {
             return Capabilities::none();
         }
-        let call = CapabilityVar::fresh(&mut self.solver, self.level, &self.telescope);
+        // The expected function's capabilities stand where an unknown callee's type stands.
+        // The call expression receives them through a separate variable in the caller's scope.
+        let telescope = match function.peel_refinements() {
+            Type::Infer(callee) => &callee.telescope,
+            _ => &self.telescope,
+        };
+        let call = CapabilityVar::fresh(&mut self.solver, self.level, telescope);
         let at = Some(self.current_node_id);
         let node = self.node_own_capability_var();
         node.flows_from(

@@ -6154,7 +6154,9 @@ every edge's scope. `Read(𝑥)` is scoped as `Write(𝑥)` is: inside the scope
 has a position in its history.
 
 **A call relates the callee's capabilities to the caller's.** `InferCtx::apply` puts a fresh call
-variable on the expected function type and an edge from it into the call's node. The
+variable on the expected function type and an edge from it into the call's node. For a callee
+whose type is still a variable, the expected function type's capability variable has the callee's
+scope. The call's node has the caller's scope. The
 `Fun`/`Fun` arm of `constrain_go` relates capabilities covariantly: an edge from the left side's
 provided variable into the right side's accepted variable, stamped with the value's node, or the
 left side's known capabilities recorded on the right side's accepted variable. An inferred
