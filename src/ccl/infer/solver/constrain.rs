@@ -1627,10 +1627,10 @@ fn constrain_type_kinds(
 /// which `UIntRanges` refuses whatever the range. A candidate list naming the witness itself
 /// admits it by equality.
 ///
-/// **Nothing is eager.** An unresolved `d` records `k` on its variable in every kind, drawing
-/// no bound; materialization decides it ([`admits_resolved`]), and the coalesce pass decides one
-/// recorded on a suspension, which no tree position holds. In [`Membership::Check`] it abstains
-/// instead.
+/// An unresolved `d` that is already named by `k` is admitted by equality. Otherwise it records
+/// `k` on its variable, drawing no bound; materialization decides it ([`admits_resolved`]). The
+/// coalesce pass decides a membership on a suspension, which no tree position holds. In
+/// [`Membership::Check`] an unresolved variable abstains.
 ///
 /// Pass the whole type, including refinements: a refined range is not a dense range.
 /// See `src/ccl/design/type-inference.md`, "Membership is decided at materialization".
@@ -1707,6 +1707,14 @@ fn admits(
             } else {
                 k.map_children(|t| sr.apply_type_in(solver, t))
             };
+            // An enumeration containing this exact type establishes membership already.
+            // Compare in the recorded frame, where a different instance has its own handle.
+            if matches!(d, Type::Infer(_))
+                && matches!(&k, TypeKind::Enumerated(candidates) if candidates.iter().any(|t|
+                    matches!(t, Type::Infer(candidate) if Rc::ptr_eq(candidate, &held))))
+            {
+                return Ok(());
+            }
             let recorded = {
                 let b = held.bounds_mut(solver);
                 let fresh = !b.type_kinds.contains(&k);
@@ -7753,6 +7761,19 @@ mod tests {
             vec![TypeKind::UIntRanges],
             "the demand rides the candidate until it resolves"
         );
+    }
+
+    #[test]
+    fn an_enumeration_naming_its_candidate_needs_no_membership_record() {
+        use crate::ccl::infer::solver::smt::NoScope;
+
+        let solver = &mut Solver::new();
+        let candidate = InferVar::fresh(solver, 0);
+        let ty = Type::Infer(Rc::clone(&candidate));
+        let kinds = TypeKind::Enumerated(vec![Type::UIntRange(3), ty.clone()]);
+        constrain_membership(solver, &ty, &kinds, &mut ConstrainCache::new(), &NoScope)
+            .expect("the enumeration already names the candidate");
+        assert!(candidate.bounds(solver).type_kinds.is_empty());
     }
 
     #[test]

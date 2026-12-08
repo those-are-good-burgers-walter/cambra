@@ -4429,7 +4429,8 @@ containment may record constraints, whereas compact merging combines existing co
 
 `admits` in `infer/solver/constrain.rs` is the one membership judgment. A candidate that is an
 inference variable, refinements peeled, records the kind on that variable in
-`InferBounds::type_kinds`, in every kind. The record draws no bound: an edge whose presence
+`InferBounds::type_kinds`. An enumeration that already names the exact variable in the comparison
+scope admits it by equality. The record draws no bound: an edge whose presence
 depended on the kind would be a second definition of the kind algebra, and an eager bound would
 have to be met with every other bound the variable receives.
 
