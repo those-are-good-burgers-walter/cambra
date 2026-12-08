@@ -2208,7 +2208,7 @@ pub(super) fn generalize(
     retain_used_definitions(&mut poly, &defined);
     project_result_bound(project.solver, definition, &generated, &mut poly);
     project_unscoped_body_bounds(project.solver, definition, &generated, &mut poly);
-    project_body_kind_bounds(project.solver, &mut poly);
+    project_body_kind_bounds(project.solver, definition, &mut poly);
     clauses::generalize(project.solver, definition, &mut poly);
     minimize_capability_relations(&mut poly);
     retain_used_barrier_binders(&mut poly);
@@ -2560,8 +2560,9 @@ fn project_unscoped_body_bounds(
 }
 
 /// A covariant collection of an otherwise unused kind can use its sole lower range.
-fn project_body_kind_bounds(solver: &mut Solver, poly: &mut PolyType) {
+fn project_body_kind_bounds(solver: &mut Solver, definition: &Telescope, poly: &mut PolyType) {
     use super::transport::Side;
+    use crate::ccl::free_names::names_in_type_with_capabilities;
     use crate::ccl::ty::FunKind;
 
     if poly.function_kinds.bounds.is_empty() {
@@ -2633,7 +2634,22 @@ fn project_body_kind_bounds(solver: &mut Solver, poly: &mut PolyType) {
             ty.walk_children_mut(|child| replace(child, projected));
         }
     }
-    replace(&mut poly.body, &projected);
+    let mut body = poly.body.clone();
+    replace(&mut body, &projected);
+    // A range may carry term bindings or refer to an enclosing witness. The
+    // direct result must bind those reads or retain their original scope.
+    let names = names_in_type_with_capabilities(&poly.body);
+    let witnesses = crate::ccl::ty::free_witness_refs(&poly.body, &[]);
+    if names_in_type_with_capabilities(&body)
+        .iter()
+        .any(|name| !definition.contains(name) && !names.contains(name))
+        || crate::ccl::ty::free_witness_refs(&body, &[])
+            .iter()
+            .any(|witness| !witnesses.contains(witness))
+    {
+        return;
+    }
+    poly.body = body;
     poly.function_kinds
         .parameters
         .retain(|kind| !projected.contains_key(&kind.uid));
