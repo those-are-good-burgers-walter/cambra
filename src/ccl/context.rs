@@ -4053,6 +4053,7 @@ mod tests {
             .collect();
         let (projection, leaks) = fold_lowering(&lowering.into_log(), &ids);
         gate_leaks(&leaks, "lowering");
+        ctx.inference_ctx().marks = crate::ccl::lower::marked_nodes(&projection);
         let blame = Blame::new(&projection, program.sources());
         let mut contracts = HashMap::new();
         let checked = check_modules(
@@ -4077,6 +4078,24 @@ mod tests {
             panic!("expected a scheme for {name}");
         };
         scheme.poly
+    }
+
+    #[test]
+    fn a_callback_result_uses_only_the_callbacks_argument_as_an_index() {
+        let poly = infer_definition_scheme(
+            indoc::indoc! {"
+                pub def call(f, x):
+                    f(x)
+            "},
+            "call",
+        );
+        let Type::Fun { codomain, .. } = &poly.body else {
+            panic!("expected a function");
+        };
+        let Type::FamilyApp(result) = codomain.former() else {
+            panic!("expected the result of applying the callback, got {codomain:?}");
+        };
+        assert_eq!(result.args.len(), 1, "{poly:?}");
     }
 
     #[test]
@@ -4363,7 +4382,7 @@ mod tests {
         let poly = infer_definition_scheme(
             indoc::indoc! {"
                 pub def total(K, V: K => Type, g: FullMap(K, V), key: K) => Int requires forall (k: K) V(k) <: _ |=> Int:
-                    sum([x for x in g(key)])
+                    sum([x for x in g[key]!])
             "},
             "total",
         );
@@ -4390,7 +4409,7 @@ mod tests {
             indoc::indoc! {"
                 pub def lookup(K, V: K => Type, xs: FullMap(K, V), key: K):
                     def read(h: FullMap(K, V), k: K):
-                        h(k)
+                        h[k]!
                     read(xs, key)
             "},
             "lookup",

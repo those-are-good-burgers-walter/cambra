@@ -6165,6 +6165,15 @@ impl Typing for InferCtx {
             }
             _ => None,
         };
+        // A compute function's parts can read its own lexical scope and formal parameters.
+        // The actual arguments enter the result through the discharge below.
+        let caller_telescope = match (fn_ty.peel_refinements(), &demand_kind) {
+            (Type::Infer(callee), crate::ccl::ty::FunKind::Compute) => Some(std::mem::replace(
+                &mut self.telescope,
+                callee.telescope.clone(),
+            )),
+            _ => None,
+        };
         let (expected, result, discharge, parameters) = match list {
             None => {
                 // The argument goes into the result's predicates in the spelling predicates are
@@ -6234,6 +6243,9 @@ impl Typing for InferCtx {
                 )
             }
         };
+        if let Some(caller) = caller_telescope {
+            self.telescope = caller;
+        }
         let capabilities = self.call_capabilities(fn_ty);
         if let Type::Infer(_) = fn_ty.peel_refinements()
             && let Some(call) = capabilities.provided_var()
