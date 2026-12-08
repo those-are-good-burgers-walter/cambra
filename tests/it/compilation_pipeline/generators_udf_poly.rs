@@ -880,6 +880,38 @@ fn a_nested_definition_checks_its_captured_argument_in_an_unused_call() {
     );
 }
 
+#[test]
+fn an_unused_nested_join_checks_the_full_types_of_captured_parameters() {
+    check_compile_error(
+        indoc! {r#"
+            def outer(R, A <: R, B <: R, a: A, b: B, witness: R) requires A <: R, B <: R:
+                def local(flag):
+                    selected = a if flag else b
+                    seen: R = selected
+                    flag
+                witness
+            def caller(unused):
+                x = outer((x=2, y=3), (x=4, y="s"), (x=5))
+                x.x
+            1
+        "#},
+        "Conflicting Types: Int | String",
+    );
+}
+
+#[test]
+fn written_subtype_bounds_only_require_the_common_supertype() {
+    check_scalar(
+        indoc! {r#"
+            def outer(R, A <: R, B <: R, a: A, b: B, witness: R):
+                witness
+            x = outer((x=2, y=3), (x=4, y="s"), (x=5))
+            x.x
+        "#},
+        Value::Int(5),
+    );
+}
+
 // A use that shares another use's specialization reports that specialization's error
 // too: both calls instantiate `f` at the same types, so the second reuses the first's
 // clone, and each call is a use whose types fail the body.
