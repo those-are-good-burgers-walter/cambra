@@ -3957,9 +3957,9 @@ impl Project<'_> {
         self.premise_scope(names, &HashSet::new()).0
     }
 
-    /// Read the refinements and projections the comparison holds. A family
-    /// index gives the scope a parameter may use. It need not retain a local
-    /// definition unless a value the comparison reads depends on that definition.
+    /// Find the definitions a refinement comparison may unfold. A projection or family
+    /// application already gives the value at which it is read. Its equality is governed by
+    /// its own type `let`s and frames.
     fn premise_value_reads<'t>(
         &mut self,
         endpoints: impl IntoIterator<Item = (&'t Type, &'t Subst)>,
@@ -3969,7 +3969,7 @@ impl Project<'_> {
             return watched;
         }
         let reads = crate::ccl::free_names::Reads {
-            skip_family_arguments: true,
+            skip_type_arguments: true,
             ..crate::ccl::free_names::VALUE_READS
         };
         let mut work: Vec<_> = endpoints

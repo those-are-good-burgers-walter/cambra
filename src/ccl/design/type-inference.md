@@ -1601,11 +1601,10 @@ A use instantiates the parameters once, shared by the body and the premises. Ord
 emission records the premises in the caller's solver. Capture identities stay shared.
 Diagnostic materialization renders the scheme and does not construct its constraints.
 
-A subtype premise can read a transparent lexical binder through one of its held values. Its
-scope keeps the definition as a held term, along with the dependencies of that term. Listing
-a binder as a possible family index alone does not retain its definition. A premise's scope
-can use a comparison from another scope when it holds that comparison's binder types and
-lexical definitions.
+A subtype premise keeps the definitions its refinement comparisons can unfold, along with
+their dependencies. A projection or family application reads its operand in the type's own
+`let`s and substitution frame. A premise's scope can use a comparison from another scope
+when it holds that comparison's binder types and lexical definitions.
 
 Instantiation gives the lexical definitions the same copied names as their uses before any
 of the subtype premises are drawn. Closing a bound can bring another binder into a comparison.

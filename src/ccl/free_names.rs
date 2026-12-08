@@ -39,8 +39,8 @@ pub(crate) struct Reads {
     pub writes: bool,
     /// Include the place names stated by function type clauses.
     pub capabilities: bool,
-    /// Whether to omit a family application's index arguments.
-    pub skip_family_arguments: bool,
+    /// Whether to omit a projection's operand and a family application's arguments.
+    pub skip_type_arguments: bool,
 }
 
 /// Every value read: term and types, writes included.
@@ -49,7 +49,7 @@ pub(crate) const EVERY_READ: Reads = Reads {
     unresolved: false,
     writes: true,
     capabilities: false,
-    skip_family_arguments: false,
+    skip_type_arguments: false,
 };
 
 /// Names a substitution can act on, including names an unresolved slot may read.
@@ -64,7 +64,7 @@ pub(crate) const VALUE_READS: Reads = Reads {
     unresolved: false,
     writes: true,
     capabilities: false,
-    skip_family_arguments: false,
+    skip_type_arguments: false,
 };
 
 type CachedHeldNames = (Rc<HeldTerm>, Rc<BTreeSet<Name>>);
@@ -431,7 +431,7 @@ impl<'m> Walk<'m> {
             // A projected sum and a family's arguments are terms the type holds. They bind no
             // element: a projected term is the collection, not a condition on a key.
             Type::CollectionProjection(_) | Type::FamilyApp(_) => {
-                if self.reads.skip_family_arguments && matches!(ty, Type::FamilyApp(_)) {
+                if self.reads.skip_type_arguments {
                     return;
                 }
                 ty.held_terms().for_each(|t| self.held(t, false))
