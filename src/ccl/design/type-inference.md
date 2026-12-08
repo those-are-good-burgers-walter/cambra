@@ -1565,8 +1565,8 @@ A strongly connected component of comparisons establishes equality of its types 
 component's typed indices. Generalization uses the same graph for finding definitions and reducing
 subtype premises. A parameter can take another type in its component as its definition when the
 equality holds at all of its declared indices. A parameter with no indices needs an equality in
-the ambient telescope. In an identity frame each witness scope of the defining type must also be in
-the family's scope. An equality under transparent let definitions also applies where its actual
+the ambient telescope. In an identity frame a closed definition brings no witness scopes.
+An open definition must share the family's witness scopes. An equality under transparent let definitions also applies where its actual
 arguments satisfy those definitions. Generalization substitutes the equal type at those uses and
 keeps the parameter and its premises while other parts of the scheme read them.
 A witness elimination on a dependent view must discharge every witness the view can read. When the view has no enclosing

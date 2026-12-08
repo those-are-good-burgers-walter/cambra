@@ -3141,9 +3141,8 @@ fn projected_type_aliases(
                             });
                     }
                     if frame.is_id() {
-                        // The equality already holds. Its defining type can read any witness
-                        // available to the family, even if it uses fewer of those scopes.
-                        anchor_scopes.iter().all(|scope| scopes.contains(scope))
+                        // A closed definition imports no witness views.
+                        scopes == anchor_scopes || closed_witness(&graph.vertices[vertex].ty)
                     } else if bindings[&id].indices.is_empty() {
                         false
                     } else {
