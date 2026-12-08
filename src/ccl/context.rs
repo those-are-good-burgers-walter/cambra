@@ -4371,6 +4371,19 @@ mod tests {
     }
 
     #[test]
+    fn a_module_check_uses_the_family_bound_in_nested_comprehensions() {
+        let poly = infer_definition_scheme(
+            indoc::indoc! {"
+                pub def total(K, V: K => Type, g: FullMap(K, V)) => Int requires forall (k: K) V(k) <: _ |=> Int:
+                    sum([sum([x for x in grp]) for grp in g])
+            "},
+            "total",
+        );
+        assert!(poly.subtypes.is_empty());
+        assert!(poly.function_kinds.bounds.is_empty());
+    }
+
+    #[test]
     fn a_module_check_keeps_the_result_family_of_a_known_helper() {
         let poly = infer_definition_scheme(
             indoc::indoc! {"

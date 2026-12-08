@@ -505,15 +505,11 @@ which is how every later pass passes several values; a predicate reads a list as
 
 #### A lambda applied where it stands binds its parameter first
 
-An application `𝑎 ▷ (λ 𝑥 → body)` whose parameter has no annotation relates `𝑎` to the
-parameter's slot before the body is emitted, as `let 𝑥 = 𝑎 in body` binds `𝑥` to `𝑎`. The
-application edge drawn afterwards states the same relation again. So the body reads `𝑥`'s type from
-the argument as it is emitted, which is what a method call on `𝑥` in the body needs to resolve
-(`nominal-types.md`, "Method calls"). Every comprehension's generator is such an application, so
-its element reads each binder's type from the source.
-
-The edge being drawn earlier also changes which rule a conflict is reported at: a comprehension
-whose element misuses its binder fails at the binder's slot rather than at the application.
+An application `𝑎 ▷ (λ 𝑥 → body)` binds an unannotated value parameter at `𝑎`'s type before it
+emits the body, as `let 𝑥 = 𝑎 in body` does. A comprehension's generator supplies its element's
+type this way. If the source has type `(k: K) |=> V(k)`, the binder at a key `j` has type `V(j)`.
+A borrowed parameter still has a slot that receives the argument's place and records reads from
+that place.
 
 #### A definition group is emitted in the order its references need
 

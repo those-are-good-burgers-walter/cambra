@@ -568,13 +568,13 @@ term the projection holds, under the id that term was typed with.
 
 ### Typing
 
-`unbox` has no scheme: its result type is the sum's body as a function of the witness, which a
-scheme cannot quantify over. Inference types each use as an elimination
-([An elimination reads a sum through a term](type-inference.md#an-elimination-reads-a-sum-through-a-term)),
-and once every argument is settled the pipeline removes each `unbox` of a plain collection
-(`drop_plain_unboxes` in `src/ccl/context.rs`). The post-inference check, which knows the
-argument's sum, stamps `(𝑐 : Σ (σ : 𝐾). 𝐷[σ] ⤇ 𝑉) ⇒ 𝐷[σ ↦ σ₁(𝑐)] ⤇ 𝑉` (`ty::unbox_type`) and
-holds it to that rule (`check_unbox`), as it does `strength_over`'s. Applying either type
+A call to `unbox` on a known plain collection has the argument's exact type. A plain collection
+binds no witness. Inference types other uses as an
+[elimination](type-inference.md#an-elimination-reads-a-sum-through-a-term). Once every argument
+is settled, `drop_plain_unboxes` in `src/ccl/context.rs` removes calls over plain collections.
+For a sum argument, the post-inference check stamps
+`(𝑐 : Σ (σ : 𝐾). 𝐷[σ] ⤇ 𝑉) ⇒ 𝐷[σ ↦ σ₁(𝑐)] ⤇ 𝑉` (`ty::unbox_type`) and checks that type using
+`check_unbox`, as it does `strength_over`'s. Applying either type
 discharges `𝑐` to the argument. A determined witness projects to its one candidate
 (`ty::projected_witness`), so where every witness is determined the result reads no `𝑐`, and the
 type binds none. A key typed `σ₁(𝑐)` then applies to `unbox(𝑐)` as to any

@@ -1575,6 +1575,20 @@ pub(super) fn emit_apply<C: Typing>(
         } else {
             raw_arg_ty.clone()
         };
+        // A plain collection binds no witness. Its type is also the result of `unbox`,
+        // including the value's dependence on its key.
+        if matches!(
+            function.node,
+            TypedExprNode::Builtin(crate::ccl::Builtin::Unbox)
+        ) && function.user_annotation.is_none()
+            && matches!(function.ty, Type::Hole | Type::Infer(_))
+            && arg_ty.fun_kind().is_some_and(|kind| {
+                kind.resolved_in(ctx.solver()) == crate::ccl::ty::KindPin::Plain
+            })
+        {
+            function.ty = Type::fun(arg_ty.clone(), arg_ty.clone());
+            return Ok(arg_ty);
+        }
         // A structural collection is its own `Iterable::Elements`. A known data kind
         // proves this rule before the call needs an operand or associated type slot.
         if let TypedExprNode::TraitFn {
@@ -1602,10 +1616,8 @@ pub(super) fn emit_apply<C: Typing>(
             resolve_method(function, &raw_arg_ty, ctx)?;
         }
         // A lambda of one parameter applied where it stands, `𝑎 ▷ (λ 𝑥 → body)`, binds `𝑥`
-        // to `𝑎` as `let 𝑥 = 𝑎 in body` does, so the argument reaches the parameter's slot
-        // before the body is emitted. A comprehension's generator is one: its element then
-        // reads the binder's type from the source, as a method call in it needs. The
-        // application edge below states the same relation again
+        // at the argument's type, as `let 𝑥 = 𝑎 in body` does. A comprehension's element can
+        // then read a type family at the key supplied by its generator.
         // (`src/ccl/design/type-inference.md`, "A lambda applied where it stands binds its
         // parameter first").
         if let TypedExprNode::Lambda { params, .. } = &mut function.node
@@ -1613,8 +1625,12 @@ pub(super) fn emit_apply<C: Typing>(
             && param.user_annotation.is_none()
             && matches!(param.ty, Type::Hole)
         {
-            let slot = ctx.binding_slot(&mut param.ty);
-            ctx.require_sub(&arg_ty, &slot, &|| "this argument".to_string())?;
+            if param.parameter_mode == crate::ccl::place::ParameterMode::Value {
+                param.ty = arg_ty.clone();
+            } else {
+                let slot = ctx.binding_slot(&mut param.ty);
+                ctx.require_sub(&arg_ty, &slot, &|| "this argument".to_string())?;
+            }
         }
         // `(𝑟 ▷ 𝑠) ▷ (λ 𝑥 → body)` is a loop's step at the position `𝑟`, the form a `for`
         // loop lowers to (`lower::loops::tagged_for_loop`): `𝑥` is `𝑠`'s value at `𝑟`.
