@@ -1132,7 +1132,7 @@ impl MapAggregateState {
             elements,
             complete,
         }
-        .settled(self.accumulators.keys())
+        .settled(self.accumulators.keys(), &self.keys_with_nothing_beneath)
     }
 
     pub(crate) fn release(&mut self, obsolete: &TileGuard) {
@@ -1376,9 +1376,16 @@ impl Stated {
     /// level: an answer of a pull beneath the groups' keys states only the elements it reads, so
     /// a group's elements can be stated complete in parts across answers, and a group that will
     /// gain no element is complete at its level, as the input would state it of an answer
-    /// naming the whole group.
-    fn settled<'a>(mut self, groups: impl Iterator<Item = &'a Vec<Value>>) -> Stated {
+    /// naming the whole group. It then states held enclosing keys whose level beneath states
+    /// every key under them ([`Self::state_held_enclosing_keys`]); `keys_with_nothing_beneath`
+    /// names the held enclosing keys that hold no group.
+    fn settled<'a>(
+        mut self,
+        groups: impl Iterator<Item = &'a Vec<Value>>,
+        keys_with_nothing_beneath: &HashSet<Vec<Value>>,
+    ) -> Stated {
         let depth = self.levels.len();
+        let groups: Vec<&Vec<Value>> = groups.collect();
         // A level whose keys follow the level beneath is complete once the answers together
         // state the level beneath complete under every path, and every group beneath it is then
         // complete. Answers of pulls beneath its keys each state part of the level beneath.
@@ -1392,6 +1399,7 @@ impl Stated {
         }
         let whole = Predicate::union_all(
             groups
+                .iter()
                 .filter(|path| {
                     debug_assert_eq!(
                         path.len(),
@@ -1406,16 +1414,64 @@ impl Stated {
         // A group holding no element, as a row past the last of a finite range of rows, is
         // complete once the elements' statement covers every element under it too.
         .union(&self.elements.rows_whole_beneath());
-        if whole.is_false() {
-            return self;
+        if !whole.is_false() {
+            self.complete = self.complete.union(&whole);
+            let at_groups = self
+                .levels
+                .last_mut()
+                .expect("a map aggregate folds beneath at least one level");
+            at_groups.predicate = at_groups.predicate.union(&whole);
         }
-        self.complete = self.complete.union(&whole);
-        let at_groups = self
-            .levels
-            .last_mut()
-            .expect("a map aggregate folds beneath at least one level");
-        at_groups.predicate = at_groups.predicate.union(&whole);
+        self.state_held_enclosing_keys(&groups, keys_with_nothing_beneath);
         self
+    }
+
+    /// States each held enclosing key complete at its own level where the level beneath states
+    /// every key under it. Being held, the key has arrived, and the level beneath's statement says
+    /// no key arrives under it. A key that has not arrived could still arrive holding nothing, so
+    /// only held keys are stated; a level whose keys follow the level beneath is stated whole
+    /// before this ([`Self::settled`]).
+    ///
+    /// Levels are read deepest first, so a key stated here can finish the key above it. The held
+    /// keys at level `𝑙` are the prefixes of length `𝑙 + 1` of the groups held, and the keys
+    /// holding nothing beneath (`keys_with_nothing_beneath`).
+    ///
+    /// `complete` needs no update: it holds each level's statement descended to the groups
+    /// (`fold`, [`Self::union`]), so it already covers every group under a key whose level beneath
+    /// states every key under it.
+    fn state_held_enclosing_keys(
+        &mut self,
+        groups: &[&Vec<Value>],
+        keys_with_nothing_beneath: &HashSet<Vec<Value>>,
+    ) {
+        let depth = self.levels.len();
+        for level in (0..depth.saturating_sub(1)).rev() {
+            let whole_beneath = self.levels[level + 1].predicate.rows_whole_beneath();
+            if whole_beneath.is_false() {
+                continue;
+            }
+            let candidates: HashSet<&[Value]> = groups
+                .iter()
+                .map(|path| &path[..=level])
+                .chain(
+                    keys_with_nothing_beneath
+                        .iter()
+                        .filter(|path| path.len() == level + 1)
+                        .map(Vec::as_slice),
+                )
+                .collect();
+            let stated = &self.levels[level].predicate;
+            let lifted: Vec<Predicate> = candidates
+                .into_iter()
+                .filter(|path| !stated.contains_path(path) && whole_beneath.contains_path(path))
+                .map(Predicate::exactly)
+                .collect();
+            if lifted.is_empty() {
+                continue;
+            }
+            let at = &mut self.levels[level].predicate;
+            *at = at.union(&Predicate::union_all(lifted));
+        }
     }
 }
 
@@ -1498,7 +1554,9 @@ impl MapAggregateProducer {
         let stated = state.fold(&tile, self.tiling(), &self.obsolete_guard());
         let before = state.stated.take();
         let after = match &before {
-            Some(before) => before.union(&stated).settled(state.accumulators.keys()),
+            Some(before) => before
+                .union(&stated)
+                .settled(state.accumulators.keys(), &state.keys_with_nothing_beneath),
             None => stated,
         };
         let publication = pushes.filter(|p| p.has_readers()).map(|pushes| {
@@ -1622,6 +1680,118 @@ mod tests {
     };
     use crate::interpreter::tiling::KeysFollow;
     use crate::interpreter::{BaseType, Extent, Predicate, Tile};
+
+    /// What a two-level map aggregate's answers state, before settling: groups under outer keys,
+    /// level 0 stating nothing, level 1 stating `inner`, and the elements of group `[0, 1]` all
+    /// stated.
+    fn two_levels_stated(inner: Predicate) -> Stated {
+        let level = |predicate| StatedLevel {
+            predicate,
+            follows: FollowEvidence::from_level(KeysFollow::Unstated, 1),
+        };
+        Stated {
+            levels: vec![level(Predicate::False), level(inner.clone())],
+            elements: Predicate::qualified(
+                Predicate::exactly(&[Value::UInt(0), Value::UInt(1)]),
+                Predicate::True,
+            ),
+            // Each level's statement descended to the groups, as `fold` builds it.
+            complete: inner,
+        }
+    }
+
+    /// Settling group `[0, 1]` leaves every key under outer key 0 stated, so held key 0 is stated
+    /// complete at level 0. A held key with a key beneath it still open stays open, and so does a
+    /// key that has not arrived, whatever the level beneath states under it.
+    #[test]
+    fn settling_the_last_open_group_under_a_held_key_states_the_key() {
+        let uint = |v: u64| Value::UInt(v);
+        let all_but_one = Predicate::True.minus(&Predicate::point(uint(1)));
+        let groups = [vec![uint(0), uint(1)]];
+        let empty = HashSet::new();
+
+        // Level 1 states every key under 0 but 1, and under 5, which is not held.
+        let inner = Predicate::qualified(Predicate::point(uint(0)), all_but_one).union(
+            &Predicate::qualified(Predicate::point(uint(5)), Predicate::True),
+        );
+        let settled = two_levels_stated(inner).settled(groups.iter(), &empty);
+        let outer = &settled.levels[0].predicate;
+        assert!(
+            outer.contains(&uint(0)),
+            "0 is held and closed beneath: {outer:?}"
+        );
+        assert!(!outer.contains(&uint(5)), "5 has not arrived: {outer:?}");
+        assert!(
+            settled.complete.contains_path(&[uint(0), uint(7)]),
+            "every group under 0 is complete: {:?}",
+            settled.complete
+        );
+
+        // Level 1 states only key 1 under 0 once the group settles: key 2 can still arrive.
+        let settled = two_levels_stated(Predicate::False).settled(groups.iter(), &empty);
+        let outer = &settled.levels[0].predicate;
+        assert!(
+            !outer.contains(&uint(0)),
+            "2 can still arrive under 0: {outer:?}"
+        );
+
+        // A held key with nothing beneath it, under which level 1 states every key.
+        let empty_key = HashSet::from([vec![uint(5)]]);
+        let inner = Predicate::qualified(Predicate::point(uint(5)), Predicate::True);
+        let settled = two_levels_stated(inner).settled(groups.iter(), &empty_key);
+        assert!(
+            settled.levels[0].predicate.contains(&uint(5)),
+            "5 is held and holds nothing: {:?}",
+            settled.levels[0].predicate
+        );
+        assert!(
+            !settled.levels[0].predicate.contains(&uint(0)),
+            "2 can still arrive under 0: {:?}",
+            settled.levels[0].predicate
+        );
+    }
+
+    /// Three levels: settling group `[0, 0, 1]` closes key `[0, 0]` at level 1, which closes key
+    /// 0 at level 0, read deepest first.
+    #[test]
+    fn a_key_stated_beneath_can_close_the_key_above_it() {
+        let uint = |v: u64| Value::UInt(v);
+        let level = |predicate| StatedLevel {
+            predicate,
+            follows: FollowEvidence::from_level(KeysFollow::Unstated, 1),
+        };
+        let all_but = |k: u64| Predicate::True.minus(&Predicate::point(uint(k)));
+        // Level 1 states every key under 0 but 0; level 2 every key under [0, 0] but 1.
+        let level_1 = Predicate::qualified(Predicate::point(uint(0)), all_but(0));
+        let level_2 = Predicate::qualified(Predicate::exactly(&[uint(0), uint(0)]), all_but(1));
+        let stated = Stated {
+            levels: vec![
+                level(Predicate::False),
+                level(level_1.clone()),
+                level(level_2.clone()),
+            ],
+            elements: Predicate::qualified(
+                Predicate::exactly(&[uint(0), uint(0), uint(1)]),
+                Predicate::True,
+            ),
+            complete: level_1.descend(1).union(&level_2),
+        };
+        let groups = [vec![uint(0), uint(0), uint(1)]];
+        let settled = stated.settled(groups.iter(), &HashSet::new());
+        assert!(
+            settled.levels[1]
+                .predicate
+                .contains_path(&[uint(0), uint(0)]),
+            "[0, 0] is closed beneath: {:?}",
+            settled.levels[1].predicate
+        );
+        assert!(
+            settled.levels[0].predicate.contains(&uint(0)),
+            "0 is closed beneath once [0, 0] is: {:?}",
+            settled.levels[0].predicate
+        );
+    }
+
     fn int_function(domain: Vec<u64>, values: Vec<i64>) -> Tile {
         Tile::data_function(
             Tile::from_uints(domain),

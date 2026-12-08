@@ -1164,16 +1164,19 @@ accumulator and keeps what the answers state about completeness, united across c
 final per key once the input states it complete, at a level on its path or at the folded level under
 its key. An answer of a pull beneath the groups' keys states only the elements it reads, so the
 folded level's statements are united too, and a group is final once they cover every element under
-its key (`Stated::settled`). The output holds only final groups: a group still folding holds no
-decided value, so it is held back, and every accumulator under the output's keys is terminal. The
-input releases a complete group whole and an open one only beneath its key, so a group that arrives
-later in a region already consumed is still the input's to answer. Present enclosing keys whose
-children are empty are retained alongside the accumulators: no accumulator path names such a key,
-but a later fold still needs its empty group and completeness. Each dispatched consume records which
-group keys and enclosing rows became final in that fold. After releasing its input, it queues the
-newly final region for its readers. An input that closes a group can publish its result even when it
-adds no element. The pipeline's finish covers the remaining output once the input closes. Releasing
-output drops the accumulators it covers and forwards the release to the input.
+its key (`Stated::settled`). A held enclosing key is complete once the level beneath states every
+key under it, and `Stated::settled` states it at its own level, deepest level first. A key that has
+not arrived is not stated, since it could still arrive holding nothing. The output holds only final
+groups: a group still folding holds no decided value, so it is held back, and every accumulator
+under the output's keys is terminal. The input releases a complete group whole and an open one only
+beneath its key, so a group that arrives later in a region already consumed is still the input's to
+answer. Present enclosing keys whose children are empty are retained alongside the accumulators: no
+accumulator path names such a key, but a later fold still needs its empty group and completeness.
+Each dispatched consume records which group keys and enclosing rows became final in that fold. After
+releasing its input, it queues the newly final region for its readers. An input that closes a group
+can publish its result even when it adds no element. The pipeline's finish covers the remaining
+output once the input closes. Releasing output drops the accumulators it covers and forwards the
+release to the input.
 
 ### Converse
 
@@ -1523,7 +1526,8 @@ keyless aggregation are rejected.
 under different parents identify different groups. A group is final when `Tile::completion_at`
 covers its path, and the output holds only final groups, each with its terminal flag set. Completion
 at any enclosing level can complete the group; the whole outer collection need not be complete.
-Output levels retain their respective input completion predicates. Paths are sorted
+Output levels retain their respective input completion predicates, plus the held enclosing keys
+`MapAggregate` states complete (see [MapAggregate](#mapaggregate)). Paths are sorted
 lexicographically to rebuild contiguous child runs, and incomparable keys at the same level cause a
 panic. A closed group whose fold has no identity and no element panics: an extremum before its first
 element, or a `Sole` group with no member. A key above the groups' level with nothing beneath it
