@@ -529,9 +529,9 @@ its parameters opaque
 ([type-inference.md, "Checking a definition alone"](type-inference.md#checking-a-definition-alone)),
 and that check is what reports such an error.
 
-A use inside a definition checked alone can carry that definition's opaque parameters into the
-specialization of a binding declared further out, whose own variables sit at a lower level. Related
-to one of those, a parameter would reach a variable below its level and fail as an escape.
+A use in a held predicate inside a definition checked alone can carry that definition's opaque
+parameters into the specialization of a binding declared further out, whose own variables sit at a
+lower level. Relating a parameter to one of those variables would make the parameter escape.
 `CoalesceCtx::opaque_params_at` holds the level of the parameters of each `Poly`-annotated
 definition being checked alone, and `specialize_use` freshens such a clone with
 `FreshenLevel::Raise`, every level raised by the same amount, so the clone stands at the innermost
