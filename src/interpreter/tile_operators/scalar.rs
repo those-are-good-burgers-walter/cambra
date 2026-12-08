@@ -383,18 +383,14 @@ impl TileProducer for VariantWrapProducer {
                     // A held payload whose parts are all complete is whole although the input
                     // states no path for it: the operator keeps no state, so a row it waited on
                     // a statement for would be lost where no statement ever comes.
-                    // Each held row is read on its own: `Tile::complete_paths_at` would build one
-                    // arm per enclosing row.
-                    let stated = tile.completion_at(rows);
-                    let held_whole = tile.held_values_complete_at(rows);
-                    let paths = tile.paths_at(rows);
-                    let whole = paths
+                    let complete = tile.held_keys_complete_at(rows);
+                    let whole = complete
                         .iter()
                         .enumerate()
-                        .map(|(row, path)| {
+                        .map(|(row, &complete)| {
                             row < payload_rows
                                 && held.as_ref().is_none_or(|mask| mask[row])
-                                && (held_whole[row] || stated.contains_path(path))
+                                && complete
                         })
                         .collect::<Vec<_>>();
                     tile.values_at_mut(rows).retain_keys(&whole);
