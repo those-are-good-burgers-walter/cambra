@@ -2911,7 +2911,9 @@ fn projected_type_aliases(
                             });
                     }
                     if frame.is_id() {
-                        scopes == anchor_scopes
+                        // The family's scope must provide every witness the anchor
+                        // can name. The anchor has no reads of any extra binders.
+                        anchor_scopes.iter().all(|scope| scopes.contains(scope))
                     } else if bindings[&id].indices.is_empty() {
                         false
                     } else {
@@ -8137,14 +8139,17 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::scalar(Type::UIntRange(3), false)]
-    #[case::scalar_with_kind(Type::UIntRange(3), true)]
-    #[case::product_with_kind(Type::Tuple(vec![Type::Base(BaseType::Int), Type::Base(BaseType::Bool)]), true)]
+    #[case::scalar(Type::UIntRange(3), false, false)]
+    #[case::scalar_under_a_witness(Type::UIntRange(3), false, true)]
+    #[case::scalar_with_kind(Type::UIntRange(3), true, false)]
+    #[case::product_with_kind(Type::Tuple(vec![Type::Base(BaseType::Int), Type::Base(BaseType::Bool)]), true, false)]
     fn a_family_fixed_by_a_closed_type_keeps_only_independent_kind_constraints(
         #[case] target: Type,
         #[case] reads_kind: bool,
+        #[case] under_witness: bool,
     ) {
-        use crate::ccl::ty::FunKind;
+        use crate::ccl::infer_var::WitnessScope;
+        use crate::ccl::ty::{FunKind, TypeKind, Witness};
         let solver = &mut Solver::new();
         let index = Name::fresh("index");
         let domain = Type::Base(BaseType::Int);
@@ -8153,6 +8158,10 @@ mod tests {
         let kind = FunKindVar::fresh(solver, 1, &scope);
         let family =
             InferVar::fresh_over(solver, 1, &scope.extended(index.clone()), Rc::clone(&kind));
+        let witness = under_witness.then(|| Witness::mint(TypeKind::UIntRanges));
+        if let Some(witness) = &witness {
+            family.place_under(solver, WitnessScope::Binders(vec![*witness.id()]));
+        }
         family
             .bounds_mut(solver)
             .lower_mut()
@@ -8161,12 +8170,18 @@ mod tests {
             .bounds_mut(solver)
             .upper_mut()
             .push(Bound::conc(target.clone()));
-        let mut types = vec![Type::pi_in(
-            solver,
-            index,
-            domain.clone(),
-            Type::Infer(family),
-        )];
+        let function = Type::pi_in(solver, index, domain.clone(), Type::Infer(family));
+        let function = if let Some(witness) = witness {
+            Type::fun_binding(
+                crate::ccl::FunBinder::None,
+                Type::WitnessRef(*witness.id()),
+                function,
+                FunKind::Data(Some(Rc::new(vec![witness]))),
+            )
+        } else {
+            function
+        };
+        let mut types = vec![function];
         if reads_kind {
             types.push(Type::fun_binding(
                 crate::ccl::FunBinder::None,
@@ -8183,7 +8198,12 @@ mod tests {
         let Type::Tuple(functions) = &poly.body else {
             panic!("expected the functions");
         };
-        assert_eq!(functions[0].codomain(), Some(target));
+        let function = if under_witness {
+            functions[0].codomain().expect("a collection of functions")
+        } else {
+            functions[0].clone()
+        };
+        assert_eq!(function.codomain(), Some(target));
         assert!(poly.function_kinds.bindings.is_empty());
         assert_eq!(
             poly.function_kinds.parameters.len(),

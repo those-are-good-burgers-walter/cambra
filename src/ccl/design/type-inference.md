@@ -1507,6 +1507,8 @@ differ. The two directions can relate a family to its copy under a binder rename
 match their index telescopes, including the index types. Two aligned index types agree if
 unconditional bounds establish subtyping in both directions in the variable's own scope.
 A cycle of such relations proves equality of all of its families at corresponding indices.
+An equal view in the same frame can define a family whose scope includes every witness the
+view can name.
 For renamed families, each function kind has its own representative. A path may pass through
 families of another kind while their range constraints remain attached to those families. The
 eliminated variable's subtype premises then constrain the representative at the renamed indices.
