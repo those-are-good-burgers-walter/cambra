@@ -26,9 +26,12 @@ use smol_str::SmolStr;
 
 use crate::ccl::infer::solver::display::InferredPoly;
 use crate::ccl::names::SyntheticKind;
-use crate::ccl::ty::{FunKind, PolyType, RenderCtx, TypeKind, TypeParamId};
+use crate::ccl::ty::{FunKind, PolyType, RenderCtx, TypeKind};
 use crate::ccl::{BaseType, BinOpKind, Builtin, Expr, HistoryKind, Lit, Name, Type, TypedExprNode};
 use crate::ccl::{FieldKey, FunBinder, ProjKey, UnaryOpKind};
+
+mod native;
+use native::NativeNames;
 
 /// What a written type says for a part CHL has no spelling for and no description fits.
 pub const NOT_PRINTABLE: &str = "‹not printable yet›";
@@ -93,12 +96,11 @@ impl Writer {
 
     fn inferred_poly_in(&self, inferred: &InferredPoly, home: Option<&[SmolStr]>) -> String {
         let mut p = Printer {
-            joins: inferred.join_texts(|ty| self.ty_in(ty, home)),
             home: home.map(<[SmolStr]>::to_vec),
             variables: Rc::clone(&self.variables),
             ..Printer::for_type(&Type::Poly(Rc::new(inferred.poly.clone())))
         };
-        if inferred.poly.params.is_empty() {
+        if inferred.poly.is_trivial() {
             p.ty(&inferred.poly.body)
         } else {
             p.poly(&inferred.poly)
@@ -140,8 +142,7 @@ fn written_in(ty: &Type, home: Option<&[SmolStr]>) -> String {
 }
 
 /// An inferred polymorphic type written in CHL: its `Poly`, or its body alone when it
-/// has no parameters, with each join or meet the notation cannot write written as its
-/// operands, `A ∨ Int`.
+/// has no parameters.
 pub fn chl_inferred_poly(inferred: &InferredPoly) -> String {
     chl_inferred_poly_in(inferred, None)
 }
@@ -154,6 +155,7 @@ pub fn chl_inferred_poly_in(inferred: &InferredPoly, home: Option<&[SmolStr]>) -
 
 #[derive(Default)]
 struct Printer<'c, 'r> {
+    native: NativeNames,
     /// What the text reads a variable through: a run's solver, or a scratch one outside every
     /// run ([`RenderCtx`]).
     ctx: Option<&'c RenderCtx<'r>>,
@@ -171,9 +173,6 @@ struct Printer<'c, 'r> {
     /// Every spelling a name in the printed type has, so a binder the compiler minted is
     /// given one that no other name in the text reads as.
     taken: HashSet<String>,
-    /// The text of each parameter that stands for a join or meet
-    /// ([`chl_inferred_poly`]).
-    joins: Vec<(TypeParamId, String)>,
     /// The path of the module the text is written in, whose own nominal types are written
     /// by their names alone ([`chl_type_in`]).
     home: Option<Vec<SmolStr>>,
@@ -238,6 +237,51 @@ fn read_by_later(components: &[(Option<Name>, Type)], k: usize) -> bool {
                     .as_ref()
                     .is_some_and(|n| crate::ccl::subst::type_free_vars(t).contains(n))
         })
+}
+
+fn clause_names(caps: &crate::ccl::capabilities::Capabilities) -> std::collections::BTreeSet<Name> {
+    use crate::ccl::infer::solver::held::{Held, HeldVisitor, HoldsSolverState};
+
+    #[derive(Default)]
+    struct Reads {
+        names: std::collections::BTreeSet<Name>,
+        depth: usize,
+    }
+    impl HeldVisitor for Reads {
+        fn held(&mut self, _: Held) {}
+
+        fn effect(&mut self, effect: &crate::ccl::capabilities::Effect) {
+            if self.depth == 0 {
+                self.names.extend(effect.variable().cloned());
+            }
+        }
+
+        fn trait_requirement(&mut self, requirement: &crate::ccl::ty::TraitRequirement) {
+            if self.depth == 0 {
+                self.names.extend(requirement.terms.iter().cloned());
+            }
+        }
+
+        fn type_node(&mut self, ty: &Type) {
+            if self.depth == 0 {
+                self.names
+                    .extend(crate::ccl::free_names::names_in_type_with_capabilities(ty));
+            }
+            self.depth += 1;
+        }
+
+        fn leave_type(&mut self, _: &Type) {
+            self.depth -= 1;
+        }
+
+        fn enter_term(&mut self, _: &Rc<crate::ccl::ty::HeldTerm>) -> bool {
+            false
+        }
+    }
+
+    let mut reads = Reads::default();
+    caps.walk_held(&mut reads);
+    reads.names
 }
 
 /// Binding tightness of a CHL expression, loosest first.
@@ -342,6 +386,9 @@ impl Printer<'_, '_> {
 
     /// `forall (T, U <: B) V requires …`.
     fn poly(&mut self, poly: &PolyType) -> String {
+        if self.native.active() || poly.has_native_premises() {
+            return self.native_poly(poly);
+        }
         let poly = &poly.with_member_names();
         // A family parameter is written with its kind, `V: K => Type`, and a bound on its
         // values as a requirement, `forall (k: K) V(k) <: U`, whose binders the kind keeps no
@@ -411,6 +458,14 @@ impl Printer<'_, '_> {
         // parenthesized where they follow.
         let closed = !family_bounds.is_empty()
             || !poly.requires.is_empty()
+            || !poly.subtypes.is_empty()
+            || !poly.memberships.is_empty()
+            || !poly.function_kinds.is_empty()
+            || !poly.capability_scheme.is_empty()
+            || poly
+                .params
+                .iter()
+                .any(|p| !p.lower.is_empty() || !p.upper.is_empty())
             || !self
                 .with_ctx(|ctx| ctx.clauses(Vec::new(), &capabilities))
                 .is_empty();
@@ -421,7 +476,7 @@ impl Printer<'_, '_> {
                 domain,
                 codomain,
                 ..
-            } => self.fun(binder, fun_kind, domain, codomain, closed),
+            } => self.fun(binder, fun_kind, domain, codomain, &capabilities, closed),
             body => self.ty(body),
         };
         let mut requires = family_bounds;
@@ -438,16 +493,16 @@ impl Printer<'_, '_> {
     /// (`docs/chl-spec.md`, "Writing requirements and effects").
     fn component(&mut self, ty: &Type) -> String {
         let text = self.ty(ty);
-        match ty {
-            Type::Fun { capabilities, .. }
-                if !self
-                    .with_ctx(|ctx| ctx.clauses(Vec::new(), capabilities))
-                    .is_empty() =>
-            {
-                format!("({text})")
+        let grouped = match ty {
+            Type::Fun { capabilities, .. } => {
+                self.native.active()
+                    || !self
+                        .with_ctx(|ctx| ctx.clauses(Vec::new(), capabilities))
+                        .is_empty()
             }
-            _ => text,
-        }
+            _ => false,
+        };
+        if grouped { format!("({text})") } else { text }
     }
 
     fn ty(&mut self, ty: &Type) -> String {
@@ -464,19 +519,38 @@ impl Printer<'_, '_> {
             Type::SharedHole(_) | Type::BarrierHole(_) | Type::Infer(_) | Type::Undetermined(_) => {
                 self.variable(ty)
             }
-            Type::Param(p) => match self.joins.iter().find(|(id, _)| *id == p.id) {
-                Some((_, text)) => text.clone(),
-                None => p.spelling.to_string(),
-            },
+            Type::Param(p) => {
+                if self.native.active() {
+                    self.native.parameter(p)
+                } else {
+                    p.spelling.to_string()
+                }
+            }
             // A compiler-made family has no CHL spelling.
-            Type::FamilyApp(app) if app.param.generalized => NOT_PRINTABLE.to_string(),
+            Type::FamilyApp(app) if app.param.generalized && !self.native.active() => {
+                NOT_PRINTABLE.to_string()
+            }
             Type::FamilyApp(app) => {
                 let args: Vec<String> = app.args.iter().map(|a| self.family_arg(&a.term)).collect();
-                format!("{}({})", app.param.spelling, args.join(", "))
+                let name = if self.native.active() {
+                    self.native.parameter(&app.param)
+                } else {
+                    app.param.spelling.to_string()
+                };
+                format!("{name}({})", args.join(", "))
             }
             Type::Family { binders, body } => self.family(binders, body),
             // CHL has no `let` in a type: the type it stands for is written, each read of its
             // binder as the program's name for it or as its definition ([`Printer::lets`]).
+            Type::Let(l) if self.native.active() => {
+                let name = self.binder(&l.name, "v");
+                let held = self.lets.clone();
+                let value = self.expr(&l.definition, Prec::Lowest, &let_env(&held));
+                self.spelled.push((l.name.clone(), name.clone()));
+                let body = self.ty(&l.body);
+                self.spelled.pop();
+                format!("let {name} = {value} in {body}")
+            }
             Type::Let(l) => {
                 self.lets
                     .push((l.name.clone(), Rc::clone(&l.definition), self.binders.len()));
@@ -554,9 +628,20 @@ impl Printer<'_, '_> {
                 codomain,
                 capabilities,
             } => {
-                let capabilities = self.with_ctx(|ctx| ctx.clauses(Vec::new(), capabilities));
-                let fun = self.fun(binder, fun_kind, domain, codomain, !capabilities.is_empty());
-                format!("{fun}{capabilities}")
+                let clauses = if self.native.active() {
+                    self.native_capability_suffix(capabilities)
+                } else {
+                    self.with_ctx(|ctx| ctx.clauses(Vec::new(), capabilities))
+                };
+                let fun = self.fun(
+                    binder,
+                    fun_kind,
+                    domain,
+                    codomain,
+                    capabilities,
+                    !clauses.is_empty(),
+                );
+                format!("{fun}{clauses}")
             }
             Type::History {
                 function,
@@ -600,11 +685,20 @@ impl Printer<'_, '_> {
             }
             // A sum's witness, read inside the sum's values: the sum is a collection
             // around the written part, and the witness is its key type.
+            Type::WitnessRef(id) if self.native.active() => self.native.witness(*id),
             Type::WitnessRef(_) => OUTER_KEYS.to_string(),
-            Type::WitnessProjection(p) => {
+            Type::CollectionProjection(p) => {
+                if p.part == crate::ccl::ty::CollectionPart::Keys {
+                    return format!("Keys({})", self.family_arg(&p.term));
+                }
                 let held = self.lets.clone();
                 let collection = self.expr(&p.term, Prec::Lowest, &let_env(&held));
-                format!("‹the keys of {collection}›")
+                match p.witness_position() {
+                    Some(position) if self.native.active() => {
+                        format!("witness({collection}, {position})")
+                    }
+                    _ => format!("‹the keys of {collection}›"),
+                }
             }
             Type::DepTuple(components) => self.dep_tuple(components),
             Type::ChanDom(..) | Type::BoundedHole(_) => NOT_PRINTABLE.to_string(),
@@ -671,25 +765,82 @@ impl Printer<'_, '_> {
         fun_kind: &FunKind,
         domain: &Type,
         codomain: &Type,
+        capabilities: &crate::ccl::capabilities::Capabilities,
         clauses_follow: bool,
     ) -> String {
         let witnesses = fun_kind.witnesses();
         if !witnesses.is_empty() {
+            if self.native.active() {
+                let names = witnesses
+                    .iter()
+                    .map(|w| {
+                        let name = self.native.witness(*w.id());
+                        format!("{name}: {}", self.native_type_kind(&w.type_kind()))
+                    })
+                    .collect::<Vec<_>>();
+                let body = self.fun(
+                    binder,
+                    &FunKind::Data(None),
+                    domain,
+                    codomain,
+                    capabilities,
+                    clauses_follow,
+                );
+                return format!("Σ({}) {body}", names.join(", "));
+            }
             return self.sum(binder.whole(), witnesses, domain, codomain);
         }
-        let is_data = self.with_ctx(|ctx| ctx.is_data(fun_kind));
-        let arrow = if is_data { "|=>" } else { "=>" };
+        let (is_data, arrow) = if self.native.active()
+            && let FunKind::Var(v) = fun_kind
+        {
+            (false, format!("-[{}]->", self.native.kind(v)))
+        } else {
+            let is_data = if self.native.active() {
+                matches!(fun_kind, FunKind::Data(_))
+            } else {
+                self.with_ctx(|ctx| ctx.is_data(fun_kind))
+            };
+            (
+                is_data,
+                if is_data {
+                    "|=>".to_string()
+                } else {
+                    "=>".to_string()
+                },
+            )
+        };
         // A function of a parameter list writes the list, naming each parameter the codomain
         // reads: `(a: A, B) => C(a)`.
         if let Some(names) = binder.parameters()
             && (product_width(domain) == Some(names.len())
                 || (names.is_empty() && matches!(domain, Type::Base(BaseType::Unit))))
         {
+            let components = if names.is_empty() {
+                Vec::new()
+            } else {
+                product_components(domain, names.len())
+            };
+            let keep_names = self.native.active()
+                || capabilities.stated_set().is_none()
+                || crate::ccl::subst::references_enclosing_function(codomain);
+            let reads = if keep_names {
+                Default::default()
+            } else {
+                let mut reads = crate::ccl::free_names::names_in_type_with_capabilities(codomain);
+                reads.extend(clause_names(capabilities));
+                reads
+            };
             let written: Vec<Option<String>> = names
                 .iter()
-                .map(|n| n.as_ref().map(|n| self.binder(n, "x")))
+                .enumerate()
+                .map(|(index, name)| {
+                    let name = name.as_ref()?;
+                    (keep_names || reads.contains(name) || read_by_later(&components, index))
+                        .then(|| self.binder(name, "x"))
+                })
                 .collect();
-            let dom = self.parameter_list(domain, &written);
+            let parts = self.written_parts(&components, &written, |n, ty| format!("{n}: {ty}"));
+            let dom = format!("({})", parts.join(", "));
             let spelled = self.spelled.len();
             for (name, written) in names.iter().zip(&written) {
                 if let (Some(n), Some(s)) = (name, written) {
@@ -835,18 +986,6 @@ impl Printer<'_, '_> {
             })
             .collect();
         self.written_components(components, &names)
-    }
-
-    /// The parameter list a function's `domain` is the product of, each parameter written
-    /// `name: T` where `names` gives it one and `T` otherwise: `(a: A, B)`, or `()` for none.
-    fn parameter_list(&mut self, domain: &Type, names: &[Option<String>]) -> String {
-        let parameters = if names.is_empty() {
-            Vec::new()
-        } else {
-            product_components(domain, names.len())
-        };
-        let parts = self.written_parts(&parameters, names, |n, ty| format!("{n}: {ty}"));
-        format!("({})", parts.join(", "))
     }
 
     /// The components of a tuple, each written `(name: T)` where `names` gives it one and `T`
@@ -1600,7 +1739,7 @@ mod tests {
     )]
     #[case(
         "(a: Int, b: {Int where _ >= a}) => Int",
-        "(a: Int, b: {Int where _ >= a}) => Int"
+        "(a: Int, {Int where _ >= a}) => Int"
     )]
     fn a_written_type_prints_as_an_annotation_that_lowers_back(
         #[case] annotation: &str,
@@ -1639,6 +1778,13 @@ mod tests {
             chl_type(&Type::ChanDom(Name::raw("d"), ChanLevel(0))),
             NOT_PRINTABLE
         );
+    }
+
+    #[test]
+    fn an_open_capability_clause_differs_from_an_empty_clause() {
+        let exact = lower_type("Int => Int");
+        let open = lower_type("Int => Int causes _");
+        assert_ne!(exact, open);
     }
 
     #[test]
@@ -1750,7 +1896,7 @@ mod tests {
         );
         assert_eq!(
             chl_type(&independent),
-            "(lo: Int, x: {Int where _ >= lo}) => Int"
+            "(lo: Int, {Int where _ >= lo}) => Int"
         );
         let ty = Type::fun_of_params(
             vec![(lo, int()), (x, refined(at_least_lo.duplicate()))],

@@ -105,7 +105,7 @@ fn an_unsolved_higher_order_callee_takes_its_arguments_whole() {
             h(x, y)
         apply(f, 1, 5)
     "#},
-        "expected {Int where _ >= x}, found {Int where _ == 5}",
+        "one type for every earlier argument",
     );
 }
 
@@ -2543,6 +2543,78 @@ i = f(1)
     )
 }
 
+#[test]
+fn a_returned_index_keeps_its_string_keys() {
+    check_scalar(
+        indoc! {r#"
+            type Index(K):
+                index(FullMap(K, Int))
+            def build(x: Int):
+                r ^= x
+                Index::index(map([("left", 10), ("right", 20)]))
+            match build(1):
+                case Index::index(entries):
+                    sum([v for v in entries])
+        "#},
+        Value::Int(30),
+    );
+}
+
+#[test]
+fn a_returned_index_has_the_same_keys_at_two_argument_types() {
+    check_scalar(
+        indoc! {r#"
+            type Index(K):
+                index(FullMap(K, Int))
+            def build(tag):
+                r ^= tag
+                Index::index(map([("left", 10), ("right", 20)]))
+            first = build(1)
+            second = build("two")
+            match first:
+                case Index::index(a):
+                    match second:
+                        case Index::index(b):
+                            sum([v for v in a]) + sum([v for v in b])
+        "#},
+        Value::Int(60),
+    );
+}
+
+#[test]
+fn a_polymorphic_result_keeps_the_index_beside_its_argument() {
+    check_scalar(
+        indoc! {r#"
+            type Index(K):
+                index(FullMap(K, Int))
+            def tagged(tag):
+                (tag, Index::index(map([("left", 10), ("right", 20)])))
+            first = tagged(1)
+            second = tagged("two")
+            match second.1:
+                case Index::index(entries):
+                    sum([v for v in entries]) + first.0
+        "#},
+        Value::Int(31),
+    );
+}
+
+#[test]
+fn a_returned_index_rejects_a_different_key_type() {
+    check_compile_error(
+        indoc! {r#"
+            type Index(K):
+                index(FullMap(K, Int))
+            def build(x: Int):
+                r ^= x
+                Index::index(map([("left", 10), ("right", 20)]))
+            i: Index(Int) = build(1)
+            7
+        "#},
+        r#"Annotation mismatch: annotated as Index(Int), but inferred as Index({String where _ in ["left", "right"]})"#,
+    );
+}
+
 /// A data-function type whose domain is a bare `_` admits a plain collection and a sum alike
 /// (`docs/chl-spec.md`, "6.3 Direction: collection types [Decided]").
 #[rstest]
@@ -3296,6 +3368,23 @@ f(Option::some(1)) == f(Option::none)
         "#},
         "Type mismatch for this call: expected {Option(Int) where not _.is_none()}, found {Option(",
     )
+}
+
+#[test]
+fn an_inferred_unwrap_preserves_the_payload_refinement() {
+    let function = indoc! {r#"
+        def f(x):
+            x1: {Int where _ == 1} = x!
+            x1 == 1
+    "#};
+    check_scalar(
+        &format!("{function}f(Option::some(1)) == f(Option::some(1))"),
+        Value::Bool(true),
+    );
+    check_compile_error(
+        &format!("{function}f(Option::some(1)) == f(Option::some(2))"),
+        "Type mismatch for this call: expected {Int where _ == 1}, found {Int where _ == 2}",
+    );
 }
 
 #[test]

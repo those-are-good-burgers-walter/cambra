@@ -2563,6 +2563,8 @@ pub(super) fn declare_type_params(
                 param,
                 kind: crate::ccl::ty::TypeKind::family(domains, None),
                 bound_at: None,
+                lower: Vec::new(),
+                upper: Vec::new(),
             });
             continue;
         }
@@ -2585,7 +2587,10 @@ pub(super) fn declare_type_params(
                 ));
             }
         };
-        let param = crate::ccl::ty::TypeParam::declared_except(name, except, None);
+        let bound_at = tp.annotation.as_ref().map(|a| match a {
+            KindAnnotation::Kind(k) | KindAnnotation::Bound(k) => k.span,
+        });
+        let param = crate::ccl::ty::TypeParam::declared_except(name, except, bound_at);
         if let Some(of_causes) = clause_bound {
             ctx.clause_params.insert(param.id, of_causes);
         }
@@ -2598,9 +2603,9 @@ pub(super) fn declare_type_params(
         declared.push(crate::ccl::ty::PolyParam {
             param,
             kind,
-            bound_at: tp.annotation.as_ref().map(|a| match a {
-                KindAnnotation::Kind(k) | KindAnnotation::Bound(k) => k.span,
-            }),
+            bound_at,
+            lower: Vec::new(),
+            upper: Vec::new(),
         });
     }
     Ok(declared)
@@ -2697,7 +2702,7 @@ fn with_written_clauses(
     }
     let written = clauses::lower_clauses(requires, causes, clauses::Site::Type, at, ctx)?
         .expect("a function type's clauses are always stated");
-    Ok(ty.with_capabilities(crate::ccl::capabilities::Capabilities::written(written)))
+    Ok(ty.with_capabilities(crate::ccl::capabilities::Capabilities::from_clause(written)))
 }
 
 /// Refuses a clause on a data-function type `D |=> V`, a collection, which requires and causes
@@ -2792,6 +2797,56 @@ fn lower_bound(
 /// the types the clause writes, which `a::f` reads (`docs/chl-spec.md`, "Summoning an
 /// instance").
 pub(crate) type NamedRequirement = (SmolStr, Rc<crate::ccl::ty::TraitRequirement>);
+
+pub(super) fn lower_catch_bounds(
+    requires: Vec<Spanned<Requirement>>,
+    ctx: &mut LoweringContext,
+) -> Result<
+    (
+        Vec<Spanned<Requirement>>,
+        crate::ccl::capabilities::CapabilityScheme,
+    ),
+    LoweringError,
+> {
+    use crate::ccl::capabilities::{CapabilityPremise, CapabilityScheme, Catch};
+    let mut rest = Vec::new();
+    let mut scheme = CapabilityScheme::default();
+    for requirement in requires {
+        if let Requirement::Subtype { sub, sup } = &requirement.node
+            && let ChlExpr::Call { func, args } = &sup.node
+            && matches!(&func.node, ChlExpr::Name(n) if n == "CatchableBy")
+        {
+            let parameter = match &sub.node {
+                ChlExpr::Name(n) => ctx.clause_param(n, sub.span),
+                _ => None,
+            }
+            .filter(|p| p.of_causes)
+            .ok_or_else(|| {
+                LoweringError::unsupported(
+                    sub.span,
+                    "`CatchableBy` bounds a parameter declared with `<: Effect`",
+                )
+            })?;
+            if args.is_empty() {
+                return Err(LoweringError::unsupported(
+                    sup.span,
+                    "`CatchableBy` takes one or more handler types",
+                ));
+            }
+            let clauses = args
+                .iter()
+                .map(|ty| lower_type_expr(ty, ctx))
+                .collect::<Result<Vec<_>, _>>()?;
+            let catch = Rc::new(Catch::new(NodeId::PLACEHOLDER, clauses));
+            scheme
+                .premises
+                .push(CapabilityPremise::catchable_by(parameter, catch));
+        } else {
+            rest.push(requirement);
+        }
+    }
+    Ok((rest, scheme))
+}
 
 /// [`lower_named_requirements`] for a clause that names none of its requirements: an instance
 /// function's restatement of its trait's.
@@ -2926,7 +2981,7 @@ fn check_bounds_satisfiable(
                 return Err(LoweringError::unsupported(
                     declared
                         .bound_at
-                        .unwrap_or_else(|| r.at.expect("a written requirement")),
+                        .unwrap_or_else(|| r.written_at().expect("a written requirement")),
                     format!(
                         "no instance of `{}` accepts ({}) with an `{name}` below `{}`, so no use \
                          could satisfy `{binder}::{name} <: {}`",
@@ -2984,6 +3039,8 @@ fn lower_requirement_item(
                             Vec::new(),
                         ))),
                         bound_at: None,
+                        lower: Vec::new(),
+                        upper: Vec::new(),
                     });
                     ctx.clause_params.insert(param.id, p.of_causes);
                     stated.effect_assoc.push((
@@ -3040,6 +3097,8 @@ fn lower_requirement_item(
                         param: Rc::clone(&param),
                         kind: crate::ccl::ty::TypeKind::Type,
                         bound_at: None,
+                        lower: Vec::new(),
+                        upper: Vec::new(),
                     });
                     stated.assoc.push((assoc, Type::Param(param)));
                 }
@@ -3146,12 +3205,16 @@ fn lower_requirement_item(
             binders,
             requirements,
         } => lower_forall_requirement(binders, requirements, req.span, members, out, named, ctx),
-        Requirement::Subtype { .. } => Err(LoweringError::unsupported(
-            req.span,
-            "a subtype requirement bounds a family parameter's values under a `forall` that \
-             binds its index, `requires forall (k: K) V(k) <: U`; a type parameter states its \
-             bound in the parameter list, `T <: U`",
-        )),
+        Requirement::Subtype { sub, sup } => {
+            let Some(members) = members else {
+                return Err(LoweringError::unsupported(
+                    req.span,
+                    "a subtype requirement bounds a type parameter of the definition its \
+                     clause belongs to, and this clause belongs to none",
+                ));
+            };
+            bound_type_param(sub, sup, req.span, members, ctx)
+        }
     }
 }
 
@@ -3178,35 +3241,35 @@ fn lower_forall_requirement(
     named: &mut Vec<NamedRequirement>,
     ctx: &mut LoweringContext,
 ) -> Result<(), LoweringError> {
-    let mut scope: Vec<(&Spanned<SmolStr>, Type)> = Vec::with_capacity(binders.len());
-    for (name, ty) in binders {
-        refuse_misannotated_type_binder(name, ty)?;
-        if scope.iter().any(|(n, _)| n.node == name.node) {
-            return Err(LoweringError::unsupported(
-                name.span,
-                format!("`forall` binds `{}` twice", name.node),
-            ));
-        }
-        scope.push((name, lower_type_expr(ty, ctx)?));
-    }
-    let Some(members) = members else {
-        return Err(LoweringError::unsupported(
-            span,
-            "a `forall` requirement states requirements of a definition's family parameters, \
-             and this clause belongs to no definition with type parameters",
-        ));
-    };
-    let written: Vec<(Name, Type)> = scope
-        .iter()
-        .map(|(n, t)| (Name::raw(n.node.clone()), t.clone()))
-        .collect();
     let depth = ctx.type_binders.len();
-    ctx.type_binders
-        .extend(scope.iter().map(|(n, t)| (n.node.clone(), t.clone())));
     let in_scope = ctx.named_requirements.len();
     let mut stated: Vec<crate::ccl::ty::TraitRequirement> = Vec::new();
     let mut group: Vec<NamedRequirement> = Vec::new();
     let lowered = (|| {
+        let mut scope: Vec<(&Spanned<SmolStr>, Type)> = Vec::with_capacity(binders.len());
+        for (name, ty) in binders {
+            refuse_misannotated_type_binder(name, ty)?;
+            if scope.iter().any(|(n, _)| n.node == name.node) {
+                return Err(LoweringError::unsupported(
+                    name.span,
+                    format!("`forall` binds `{}` twice", name.node),
+                ));
+            }
+            let ty = lower_type_expr(ty, ctx)?;
+            ctx.type_binders.push((name.node.clone(), ty.clone()));
+            scope.push((name, ty));
+        }
+        let Some(members) = members else {
+            return Err(LoweringError::unsupported(
+                span,
+                "a `forall` requirement states requirements of a definition's family parameters, \
+                 and this clause belongs to no definition with type parameters",
+            ));
+        };
+        let written: Vec<(Name, Type)> = scope
+            .iter()
+            .map(|(n, t)| (Name::raw(n.node.clone()), t.clone()))
+            .collect();
         for req in requirements {
             match &req.node {
                 Requirement::Subtype { sub, sup } => {
@@ -3350,6 +3413,8 @@ fn lower_quantified_trait(
             param: Rc::clone(&param),
             kind: crate::ccl::ty::TypeKind::family(domains.clone(), None),
             bound_at: None,
+            lower: Vec::new(),
+            upper: Vec::new(),
         });
         stated.assoc.push((
             assoc.clone(),
@@ -3689,7 +3754,8 @@ pub(super) fn lower_trait_type(
         effect_assoc: Vec::new(),
         assoc: Vec::new(),
         binders: Vec::new(),
-        at: Some(span),
+        output_refinement: None,
+        at: Some(crate::ccl::infer_var::Origin::Written(span)),
     })
 }
 
@@ -3735,6 +3801,8 @@ fn holes_to_params(
                 param: Rc::clone(&param),
                 kind: crate::ccl::ty::TypeKind::Type,
                 bound_at: None,
+                lower: Vec::new(),
+                upper: Vec::new(),
             });
             return Type::Param(param);
         }
@@ -3973,7 +4041,8 @@ fn expand_requirement(
                 effect_assoc: Vec::new(),
                 assoc,
                 binders: Vec::new(),
-                at: Some(span),
+                output_refinement: None,
+                at: Some(crate::ccl::infer_var::Origin::Written(span)),
             }));
             return Ok(());
         }
@@ -4008,7 +4077,8 @@ fn expand_requirement(
         effect_assoc: Vec::new(),
         assoc,
         binders: Vec::new(),
-        at: Some(span),
+        output_refinement: None,
+        at: Some(crate::ccl::infer_var::Origin::Written(span)),
     }));
     Ok(())
 }
@@ -4664,6 +4734,7 @@ fn lower_type_expr_inner(
             let scoped = ctx.type_param_scope();
             let poly = declare_type_params(type_params, ctx).and_then(|mut params| {
                 let (body, requires) = split_forall_clause(body, requires, ctx);
+                let (requires, capability_scheme) = lower_catch_bounds(requires, ctx)?;
                 let (requires, named) =
                     lower_named_requirements(&requires, Some(&mut params), ctx)?;
                 // The body reads the associated types of the requirements the clause names.
@@ -4673,6 +4744,11 @@ fn lower_type_expr_inner(
                 ctx.named_requirements.truncate(in_scope);
                 let body = body?;
                 Ok(Type::Poly(std::rc::Rc::new(crate::ccl::ty::PolyType {
+                    subtypes: Vec::new(),
+                    result_barriers: Vec::new(),
+                    memberships: Vec::new(),
+                    function_kinds: Default::default(),
+                    capability_scheme,
                     params,
                     requires,
                     body,
@@ -5622,7 +5698,7 @@ fn application_may_satisfy(
             } else {
                 unsatisfiable_requirement(&r.trait_, &operands, span)
             };
-            return Err(error.with_related(r.at.unwrap_or(decl.span), "the requirement"));
+            return Err(error.with_related(r.written_at().unwrap_or(decl.span), "the requirement"));
         }
         if !ctx.instances_declared {
             ctx.pending_requirements.push(PendingRequirement {
@@ -5902,6 +5978,92 @@ fn named_product(components: NamedComponents) -> Type {
     } else {
         Type::closed_dep_tuple(&mut Closed::default(), components, crate::ccl::Ids::Fresh)
     }
+}
+
+/// A subtype requirement outside `forall`, `L <: P` or `P <: U`, with `P` a type parameter of
+/// the definition (`docs/chl-spec.md`, "Trait requirements"). A type stated below `P` is one of
+/// its lower bounds ([`crate::ccl::ty::PolyParam::lower`]). A type stated above an unbounded `P`
+/// is its bound, as `P <: U` writes it in the parameter list, and above a bounded one is one of its
+/// upper bounds ([`crate::ccl::ty::PolyParam::upper`]). Either names only the parameters declared
+/// before `P`, as a bound in the parameter list does, and holds no hole.
+fn bound_type_param(
+    sub: &Spanned<ChlExpr>,
+    sup: &Spanned<ChlExpr>,
+    span: Span,
+    members: &mut [crate::ccl::ty::PolyParam],
+    ctx: &mut LoweringContext,
+) -> Result<(), LoweringError> {
+    // `V(k) <: U` bounds a family's values, which only a `forall` binding `k` reads.
+    if let ChlExpr::Call { func, .. } = &sub.node
+        && let ChlExpr::Name(v) = &func.node
+        && members
+            .iter()
+            .any(|m| m.param.spelling == *v && m.kind.family_domains().is_some())
+    {
+        return Err(LoweringError::unsupported(
+            span,
+            "a subtype requirement bounds a family parameter's values under a `forall` that \
+             binds its index, `requires forall (k: K) V(k) <: U`",
+        ));
+    }
+    let lower = lower_type_expr(sub, ctx)?;
+    let upper = lower_type_expr(sup, ctx)?;
+    // A type parameter the definition declares, by its position: neither a family, nor an
+    // associated type a requirement names, nor one lowering made for a hole.
+    let declared = |ty: &Type| match ty {
+        Type::Param(p) => members.iter().position(|m| {
+            m.param.id == p.id
+                && m.param.arity == 0
+                && !m.param.anonymous
+                && !m.param.spelling.contains("::")
+        }),
+        _ => None,
+    };
+    // Between two parameters, the bound is the later one's, which may name the earlier.
+    let (at, other, other_span, below) = match (declared(&upper), declared(&lower)) {
+        (Some(high), Some(low)) if low > high => (low, &upper, sup.span, false),
+        (Some(at), _) => (at, &lower, sub.span, true),
+        (None, Some(at)) => (at, &upper, sup.span, false),
+        (None, None) => {
+            return Err(LoweringError::unsupported(
+                span,
+                "a subtype requirement bounds a type parameter of the definition, `L <: P` or \
+                 `P <: U`, or under a `forall` that binds its index a family parameter's values, \
+                 `forall (k: K) V(k) <: U`",
+            ));
+        }
+    };
+    if holds_hole(other) {
+        return Err(LoweringError::unsupported(
+            other_span,
+            "a bound a subtype requirement states holds no hole",
+        ));
+    }
+    let mut named = HashSet::new();
+    collect_params(other, &mut named);
+    if let Some(later) = members[at..].iter().find(|m| named.contains(&m.param.id)) {
+        return Err(LoweringError::unsupported(
+            other_span,
+            format!(
+                "`{}` is declared at or after `{}`, and a bound names only the parameters \
+                 declared before the one it bounds",
+                later.param.spelling, members[at].param.spelling
+            ),
+        ));
+    }
+    let param = &mut members[at];
+    if below {
+        param.lower.push((other.clone(), Some(span)));
+        return Ok(());
+    }
+    // A parameter bounded already is below this type as well.
+    if param.bound_at.is_some() || !matches!(param.kind, crate::ccl::ty::TypeKind::Type) {
+        param.upper.push((other.clone(), Some(span)));
+        return Ok(());
+    }
+    param.kind = crate::ccl::ty::TypeKind::SubtypesOf(Box::new(other.clone()));
+    param.bound_at = Some(span);
+    Ok(())
 }
 
 /// Whether `ty` holds a hole anywhere.

@@ -735,6 +735,7 @@ fn inline_list_element_reads(mut expr: Expr, memo: &PredMemo) -> (Expr, bool) {
         ty,
         user_annotation,
         capabilities,
+        input_mark,
         own_capabilities,
         node_id,
         site,
@@ -751,6 +752,7 @@ fn inline_list_element_reads(mut expr: Expr, memo: &PredMemo) -> (Expr, bool) {
                 ty,
                 user_annotation,
                 capabilities,
+                input_mark,
                 own_capabilities,
                 node_id,
                 site,
@@ -808,6 +810,7 @@ fn inline_list_element_reads(mut expr: Expr, memo: &PredMemo) -> (Expr, bool) {
             ty,
             user_annotation,
             capabilities,
+            input_mark,
             own_capabilities,
             node_id,
             site,
@@ -1069,6 +1072,7 @@ fn inline_node(expr: Expr, scope: &mut BinderScope) -> Expr {
         ty,
         user_annotation,
         capabilities,
+        input_mark,
         own_capabilities,
         node_id,
         site,
@@ -1272,6 +1276,7 @@ fn inline_node(expr: Expr, scope: &mut BinderScope) -> Expr {
                         ty,
                         user_annotation,
                         capabilities,
+                        input_mark,
                         own_capabilities,
                     },
                 };
@@ -1393,6 +1398,7 @@ fn inline_node(expr: Expr, scope: &mut BinderScope) -> Expr {
                 ty,
                 user_annotation,
                 capabilities,
+                input_mark,
                 own_capabilities,
             };
             expr.map_children(|child| inline_impl(child, scope));
@@ -1414,6 +1420,7 @@ fn inline_node(expr: Expr, scope: &mut BinderScope) -> Expr {
         ty,
         user_annotation,
         capabilities,
+        input_mark,
         own_capabilities,
     }
     .absorbing_children_capabilities()
@@ -1553,6 +1560,7 @@ fn inline_and_beta_reduce(
             ty,
             user_annotation,
             capabilities,
+            input_mark,
             own_capabilities,
             node_id,
             site,
@@ -1583,6 +1591,7 @@ fn inline_and_beta_reduce(
                     ty,
                     user_annotation,
                     capabilities,
+                    input_mark,
                     own_capabilities,
                 };
             }
@@ -1599,6 +1608,7 @@ fn inline_and_beta_reduce(
         ty,
         user_annotation,
         capabilities,
+        input_mark,
         own_capabilities,
         node_id,
         site,
@@ -1726,6 +1736,7 @@ fn inline_and_beta_reduce(
                 ty,
                 user_annotation,
                 capabilities,
+                input_mark,
                 own_capabilities,
             };
             expr.map_children(|child| inline_and_beta_reduce(child, name, lambda, scope, memo));
@@ -1740,6 +1751,7 @@ fn inline_and_beta_reduce(
         ty,
         user_annotation,
         capabilities,
+        input_mark,
         own_capabilities,
     }
     .absorbing_children_capabilities()

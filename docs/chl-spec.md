@@ -1170,6 +1170,9 @@ The callee is a name, a field of a product (`(r.f)(x)`), a call
 (`add(1)(2)`), or a lambda (`(\x -> x + 1)(41)`). Any other callee
 expression, such as `(f if c else g)(x)`, is a compile-time error.
 
+The callee is a function, not a collection: a collection's values are read by lookup, `c[k]` or
+`c[k]!` ([3.9](#39-subscript-and-attribute-access)), and calling one is a compile-time error.
+
 A function is a value: it may be bound, passed as an argument, and held
 in a tuple or record field. Every call must resolve to one function at
 compile time. A program in which the function a call reaches depends on
@@ -3356,7 +3359,8 @@ gs = Groups::new(groupby([1, 2, 3], \x -> x > 1))
   ranges over the type the family is taken at, and a family over two values is `\a, b -> T`. A
   family stands only where one is taken: as a family parameter's argument, and as `FullMap`'s
   value type, whose binder is the key, `FullMap(K, \k -> V)`. A `forall` binding a value,
-  `forall (k: K)`, writes no family: it states a requirement at every value of `K`, below.
+  `forall (k: K)`, states a requirement at every value of `K`. Each binder's type can read the
+  binders before it.
 - **Any other type where a family is taken is the family constant at it**: one type for every
   value, whose holes read no binder. `Groups(_, _ |=> Int)` refuses a group-by, whose groups'
   domain reads the key; `Groups(_, \k -> _ |=> Int)` names the binder its holes read, and
@@ -3436,7 +3440,7 @@ count([Bag::new(box([1, 2])), Bag::new(box([3]))])   # 6
 
 **[Planned]** — a bound that reads a `forall`'s binder,
 `requires forall (k: K) V(k) <: {Int where _ <= k}`, or `i::Elements <: {Int where _ <= k} |=> _`;
-and a subtype requirement on anything but a family parameter's or a named requirement's values.
+and a type stated below an associated type, `Int <: a::Output`.
 
 **[Open]** — reading an instance a requirement under `forall` names outside that `forall`:
 `i::elements(grp)` in the body names an instance for each value of `k`, and which `k` a call
@@ -4067,6 +4071,12 @@ def checked_or_zero(qty):
 - **A type parameter is caught by itself.** `except A` catches `raise x` with `x: A` whatever type
   a use instantiates `A` at. A parameter overlaps every type, so around `raise x` a clause whose
   type `A` is not a subtype of takes `A` in part: `except Int` there is an error.
+- **An effect parameter can be bounded by `CatchableBy`.** Given `E <: Effect`, a requirement
+  `E <: CatchableBy(T, U)` checks the exceptions in `E` against `except T` followed by `except U`.
+  The first handler whose type overlaps a raise must cover its whole type. A raise disjoint
+  from every handler passes through, and the bound admits every effect other than a raise.
+  `CatchableBy` takes one or more handler types. The enclosing function's `causes` clause states
+  which exceptions escape, using `E except (Raise(T), Raise(U))` for a path through both clauses.
 - **A `try` around a top holding `Raise(*)` catches nothing.** `Raise(*)`, and `Effect` that does
   not take it away, hold a `Raise(S)` for every type `S`, and each clause takes some of those in
   part, so an `except` clause whose `try` block causes such a top is an error. A function whose
@@ -4194,8 +4204,10 @@ first("a", "b")   # T = String
   component in an otherwise positional call, which
   [3.8 Function calls](#38-function-calls) leaves open.
 - **Every type parameter is determined by the arguments.** It appears in a value parameter's
-  annotation, or in the bound of a determined type parameter, or it is the associated type of a
-  requirement whose other positions are determined
+  annotation, or in a bound of a determined type parameter, written in the parameter list or
+  stated in the `requires` clause, or it is the associated type of a
+  requirement whose other positions are determined, or the `requires` clause states only
+  determined types below it, whose join it then is
   ([Trait requirements](#trait-requirements)). Any other type parameter is an
   error at the definition. In `def stamp(B, T <: {at: B}, a: T) => {B, T}`, `a` determines `T`
   and `T`'s bound determines `B`.
@@ -4290,6 +4302,7 @@ nothing and takes neither clause.
 ```ebnf
 requires_clause ::= "requires" requirement ( "," requirement )*
 requirement     ::= [ ident ":" ] trait_type | ident "::" Ident "<:" expression
+                 | expression "<:" expression
                  | "OrderableIfRequiredBy" "(" expression "," effect_clause ")"
 effect_clause   ::= "nothing" | causes_item ( "," causes_item )* [ except_causes ]
 trait_type      ::= trait_name [ "(" expression ( "," expression )* ")" ]
@@ -4353,6 +4366,23 @@ instance ([Equality and order](#equality-and-order)).
   under `requires a: Addable(T, T), a::Output <: T` is a `T`. A call whose instance's `Output` is
   not below `T` is rejected at the call. A bound no instance's associated type meets is an error
   at the bound.
+- **A clause bounds a type parameter.** `L <: P`, with `P` a type parameter of the definition,
+  states `L` below `P`: the body uses a value of `L` as a `P`, and a call whose type for `P` is
+  not above `L` is rejected at the call. `P <: U` states `P` below `U`, as `P <: U` in the
+  parameter list does. A parameter bounded more than once is below each bound, and the body uses
+  its value as any of them. Between two parameters, `A <: B` bounds the one declared later, and
+  each bound names only the parameters declared before the one it bounds. A type stated below a
+  parameter is below each type above it, or the clause is an error. A subtype requirement that
+  bounds no type parameter, and is not a family's under `forall`
+  ([Family parameters](#family-parameters)), is an error.
+
+  ```python
+  def pick(A, B, x: A, c: Bool) => B requires A <: B, Int <: B:
+      x if c else 1
+
+  pick(2, True) + pick(5, False)   # 3: each call's B is the join of its A and Int
+  pick("a", True)                  # rejected: String and Int have no join
+  ```
 - **A trait's bound holds of its associated type in every requirement.** Where the trait declares
   one with a bound ([Declaring a trait](#declaring-a-trait)), a requirement's associated type is
   below that bound at the requirement's operands, unless the clause bounds it itself. A
@@ -4790,7 +4820,7 @@ belongs to the whole program.
   associated type: whether every instance its module reaches agreeing on one, as every
   `Addable(_, Int)` instance gives an `Int`, holds at every use. A type stated or printed without
   that agreement keeps the associated type open: `def inc(a): a + 1` prints as
-  `forall (A, B) A => B ∨ Int requires r: Addable(A, Int), r::Output <: B`.
+  `forall (A, B, C) A => C requires r: Addable(A, Int), r::Output <: B, B <: C, Int <: C`.
 - **[Open] — a trait as a member of a Module type.** A Module type names no trait, so a module
   reaches the traits of a module it takes as an argument only through an import.
 
@@ -4840,8 +4870,9 @@ pick: forall (T) (T, T) => T = first
   requirement, named where it has an associated type. The associated type is written where the
   type is that associated type alone, and otherwise bounded in the clause by what it is.
   `def add(a, b): a + b` prints as `forall (A, B) (A, B) => r::Output requires r: Addable(A, B)`.
-  A part of the type the notation cannot write, such as a parameter joined with another type, is
-  marked in the printed type (`A ∨ Int`), not dropped.
+  A join is a parameter its operands are stated below: `def pick(x, c): x if c else 1` prints
+  as `forall (A, B) (A, Bool) => B requires A <: B, {Int where _ == 1} <: B`. A meet is a
+  parameter its operands are stated above.
 
 #### A use that checks compiles
 

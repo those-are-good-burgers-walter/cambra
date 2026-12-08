@@ -1233,6 +1233,30 @@ fn a_loop_over_a_family_s_value_reads_its_bound(#[case] call: &str, #[case] expe
     check_scalar(&format!("{def}{call}\n"), Value::Int(expected));
 }
 
+#[rstest]
+#[case::plain("total([1, 2, 3])")]
+#[case::boxed("total(box([1, 2, 3]))")]
+fn a_sum_accepts_the_collection_kind_at_each_use(#[case] call: &str) {
+    let def = indoc! {"
+        def total(g: _ |=> Int) => Int:
+            sum(g)
+    "};
+    check_scalar(&format!("{def}{call}\n"), Value::Int(6));
+}
+
+#[rstest]
+#[case::a_group_by(r"total(groupby([1, 2, 3], \x -> x > 1))")]
+#[case::boxed_groups("total([box([1, 2]), box([3])])")]
+fn a_nested_sum_over_family_values_reads_the_bound(#[case] call: &str) {
+    let def = indoc! {"
+        def total(K, V: K => Type, g: FullMap(K, V)) => Int requires forall (k: K) V(k) <: _ |=> Int:
+            def sum_groups(h: FullMap(K, V)) => Int:
+                sum([sum([x for x in grp]) for grp in h])
+            sum_groups(g)
+    "};
+    check_scalar(&format!("{def}{call}\n"), Value::Int(6));
+}
+
 /// An element of a family's value is typed through the bound on the family's values, a hole in
 /// it inferred at each value, so arithmetic on it resolves.
 #[rstest]

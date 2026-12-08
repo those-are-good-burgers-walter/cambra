@@ -985,7 +985,7 @@ fn base_keys(
     let (uncompiled_lets, uncompiled) = crate::ccl::ty::TypeLet::peel(uncompiled);
     let with_lets = |part: Type| crate::ccl::ty::TypeLet::innermost_each(&uncompiled_lets, part);
     match base {
-        Type::WitnessProjection(p) => keys_of(&p.term, ctx),
+        Type::CollectionProjection(p) => keys_of(&p.term, ctx),
         Type::Tuple(components) if components.iter().any(extent_overstates_keys) => {
             let Type::Tuple(uncompiled) = uncompiled else {
                 return Err(format!(
@@ -1158,7 +1158,7 @@ fn component_of(tuple: &Type, of: &Expr, j: usize, opened: &Type) -> Expr {
 /// components' keys are a family over the earlier ones.
 pub(super) fn extent_overstates_keys(ty: &Type) -> bool {
     match ty {
-        Type::Refinement(..) | Type::WitnessProjection(_) | Type::DepTuple(_) => true,
+        Type::Refinement(..) | Type::CollectionProjection(_) | Type::DepTuple(_) => true,
         Type::Tuple(cs) => cs.iter().any(extent_overstates_keys),
         // A type `let` decorates the position it holds.
         Type::Let(l) => extent_overstates_keys(&l.body),

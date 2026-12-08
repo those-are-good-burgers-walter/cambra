@@ -341,7 +341,7 @@ pub(super) fn keys_family(
     if let Some(projection) = predicates::projection_under_lets(&component, &ctx.held)
         && ccl_utils::is_free(&x, &projection.term)
     {
-        let component = Type::WitnessProjection(projection.clone());
+        let component = Type::CollectionProjection(projection.clone());
         return row_keys_family(&x, enclosing, &component, &projection.term, ctx);
     }
     let image = predicates::refinements_under_lets(&component, &ctx.held)

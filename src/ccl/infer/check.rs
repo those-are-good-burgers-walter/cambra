@@ -450,10 +450,7 @@ impl TelescopeWalk for CheckCtx {
 /// `ty` with each written clause stating nothing: Check reads no capabilities off an annotation.
 fn without_written_clauses(ty: &mut Type) {
     if let Type::Fun { capabilities, .. } = ty
-        && matches!(
-            capabilities.repr(),
-            crate::ccl::capabilities::Repr::Written(_)
-        )
+        && capabilities.annotation_clause().is_some()
     {
         *capabilities = crate::ccl::capabilities::Capabilities::none();
     }
@@ -930,16 +927,6 @@ impl Typing for CheckCtx {
         Ok((d, c))
     }
 
-    fn provide_function(
-        &mut self,
-        t: &Type,
-        at: &dyn Fn() -> String,
-    ) -> Result<(Type, Type), LocatedInferError> {
-        // The recorded type already carries the shape; destructure it,
-        // identically to `as_function` in Check.
-        self.as_function(t, at)
-    }
-
     fn require_sub_under(
         &mut self,
         sub: &Type,
@@ -1258,7 +1245,7 @@ fn check_node_rule(expr: &mut Expr, ctx: &mut CheckCtx) -> Result<Type, LocatedI
         }
 
         TypedExprNode::Cast { value, target } => emit_cast(value, target, ctx)?,
-        TypedExprNode::Apply { function, argument } => emit_apply(function, argument, ctx)?,
+        TypedExprNode::Apply { function, argument } => emit_apply(function, argument, None, ctx)?,
 
         TypedExprNode::BinOp {
             left, op, right, ..

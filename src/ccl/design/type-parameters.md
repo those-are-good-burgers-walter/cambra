@@ -13,9 +13,8 @@ elimination, are the one `Poly` a later phase holds ([Generalized types](#genera
 
 An unannotated generalized binding keeps the implicit polymorphism of
 [3.1 Let-Polymorphism is Freshening
-(Instantiation)](type-inference.md#31-let-polymorphism-is-freshening-instantiation): its scheme is
-the bound graph, not a `Type::Poly`. A diagnostic renders an inferred scheme in the `Poly`
-notation ([Printing an inferred polymorphic type](#printing-an-inferred-polymorphic-type)).
+(Instantiation)](type-inference.md#31-let-polymorphism-is-freshening-instantiation): its scheme is a `PolyType` holding the residual constraints of its checked type. A diagnostic renders this type
+([Printing an inferred polymorphic type](#printing-an-inferred-polymorphic-type)).
 
 ---
 
@@ -33,6 +32,11 @@ type, both in `ccl/ty.rs`:
 - A `PolyType` holds its parameters in declaration order, each a `PolyParam` (a declared
   `TypeParam` and its kind); its `requires` clause, each requirement a `TraitRequirement` (a
   trait, its operand types and the types its associated types are, by name); and its body.
+- A type parameter's **lower bounds** are the types its `requires` clause states below it,
+  `L <: P` (`PolyParam::lower`), and its **upper bounds** the types the clause states above it
+  beside its bound, `P <: U` (`PolyParam::upper`). Each names only the parameters before `P`, and
+  the opened parameter carries them normalized, as it carries its bound (`TypeParam::lower`,
+  `TypeParam::upper`).
 - An associated type of a requirement the clause names, `a::Output` under
   `requires a: Addable(T, T)`, is a **member parameter**: a parameter of the `PolyType`, spelled
   `a::Output`, that the requirement's associated type is, and that a bound in the clause,
@@ -160,8 +164,9 @@ the right-hand side's own inference variables sit.
 `type_level` reports a parameter's level. `ChanDom` reports 0 so that it flows outward through
 bounds; a type parameter must not ([chl-spec.md, "Type
 parameters"](../../../docs/chl-spec.md#type-parameters)). An edge that carries a parameter to a
-variable below its level reaches `constrain_go`'s level-mismatch arms, which check for one
-(`escaping_param`) before extruding and fail with `TypeParamEscapes`, naming the parameter. A
+variable below its level reaches `constrain_go`'s level-mismatch arms. `levels::placement` determines in one walk whether the edge fits, requires extrusion, or
+carries a parameter that escapes. In the last case the edge fails with `TypeParamEscapes`, naming
+the parameter. A
 call's argument edge and a feed's contribution edge also name what the value reaches, the function
 or the channel (`EscapeTarget`). `extrude` never mints a proxy for a parameter. A monomorphic
 binding beside the definition sits at the definition's own level
@@ -174,7 +179,7 @@ the solver. A polymorphic annotation's predicates are typed at the right-hand si
 level, where its parameters were opened. The predicate's monomorphic element reads that opened
 parameter without instantiating it.
 
-`freshen_level` reports the level too, so `freshen_above` does not short-circuit past a type that
+`copy_level` reports the level too, so `freshen_above` does not short-circuit past a type that
 mentions a parameter.
 
 ---
@@ -223,21 +228,37 @@ type.
 | Constraint | Holds when |
 | --- | --- |
 | `𝑃 <: 𝑃` | always (the identity short-circuit) |
-| `𝑃 <: 𝑈`, `𝑈` not a variable | `𝑃` has a bound `𝐵` and `𝐵 <: 𝑈` |
+| an exact edge stated by `𝑃`'s bounds | always, when both sides are read in the same context |
+| `𝑃 <: 𝑈`, `𝑈` not a variable | `𝐵 <: 𝑈` for `𝑃`'s bound or one of its upper bounds `𝐵`, the first that holds |
+| `𝑋 <: 𝑃`, `𝑃` with lower bounds | `𝑋 <: 𝐿` for one of `𝑃`'s lower bounds `𝐿`, the first that holds, or `𝑋` is a parameter whose bound chain reaches `𝑃` |
 | `𝑄 <: 𝑃`, `𝑄` another parameter | `𝑄`'s bound chain reaches `𝑃` |
-| `𝑋 <: 𝑃`, `𝑋` concrete | never |
+| `𝑋 <: 𝑃`, `𝑋` concrete | never, unless `𝑃`'s lower bounds hold `𝑋` |
 | a variable against `𝑃` | the existing variable arms |
 
-The bound rule is placed after the variable arms and before the refinement arm, so
-`𝑃 <: {Int | 𝑝}` reaches `𝑃`'s bound. `𝑃 <: {𝑃 | 𝑝}` stays in the refinement arm, which has no SMT
+A stated edge itself holds without recording it on a variable the bound names: a nested
+rigid parameter bounded by an enclosing inference variable does not thereby escape into
+that variable. The remaining bound and lower-bound rules are placed after the variable
+arms and before the refinement arm,
+so `𝑃 <: {Int | 𝑝}` reaches `𝑃`'s bound and `Int@1 <: 𝑃` under `Int <: 𝑃` reaches the
+refinement arm through `𝑃`'s lower bound. `𝑃 <: {𝑃 | 𝑝}` stays in the refinement arm, which has no SMT
 sort for a parameter and fails.
 
 `compact` treats a parameter as an atom (`AtomKey::Param`), so a parameter beside another
 contribution at one position would collide as two bases do. `relate_params_by_bounds` orders them
 through the bounds, before the position materializes:
 
-- Of two parameters a bound chain relates, the join keeps the higher and the meet the lower: under
-  `𝑈 <: 𝑇` the join of `𝑇` and `𝑈` is `𝑇`.
+- Of two parameters a bound chain or a stated bound relates, the join keeps the higher and the
+  meet the lower: under `𝑈 <: 𝑇` the join of `𝑇` and `𝑈` is `𝑇`, whether `𝑈`'s bound, `𝑈`'s upper
+  bounds or `𝑇`'s lower bounds state it.
+- A join with no other answer is the least parameter stated above every contribution: each
+  parameter contribution among `𝑃`'s lower bounds or below one, and the rest below one up to
+  refinements. Under `A <: 𝐵, Int <: 𝐵`, the join of `A` and `Int@1` is `𝐵`. The candidates are the
+  parameters with stated bounds the run opened or re-minted (`Solver::stated_params`), since the
+  join is the least type above the contributions wherever the position flows, and simplification
+  may have merged away the variable a parameter bounds. Refinements are set aside because the
+  merge keeps only those every contribution carries; each value reaching the position met the
+  parameter's lower bounds when its edge was drawn. A meet is dually the greatest parameter stated
+  below every demand.
 - A meet keeps a parameter whose bound chain reaches a type below the other contributions: the meet
   of `𝑇 <: {at: Int, sku: String}` and `{at: Int}` is `𝑇`.
 - Otherwise a bounded parameter is widened to its bound and the position merges without it, since a
@@ -265,8 +286,15 @@ one ([type-inference.md, "A product is answered off the table"](type-inference.m
 and its **assumptions**: the requirements of the `requires` clauses in scope where it is minted
 (`TraitObligation::assumptions`). `emit_let` puts a `Poly`'s requirements in scope over its
 right-hand side (`Typing::with_assumptions`), and `require_trait` gives each obligation those about
-its trait. An assumption is matched by equality: a contribution keeps the assumptions stating it at
-that position, a product compared with its record fields in a canonical order (`Type::canonical`).
+its trait. A contribution first matches the assumptions stating it at that position. Product
+comparison uses canonical record field order (`Type::canonical`). A type parameter can also
+match an assumption on another parameter above it under the stated subtyping bounds.
+
+A nested generic definition inside a specialization may state a requirement on an enclosing
+parameter's inference variable. When the requirement enters the body's assumptions,
+`ParameterScope::read_assumptions` reads any settled ordinary parameters at their resolved
+types, with outer refinements removed. The read also reaches those variables inside structural
+operands. The requirement stored in the nested definition's scheme keeps the live parameters.
 
 A product of a generic use's variables, `{?𝑡, ?𝑢}` for a call of a definition requiring
 `Equatable({𝑇, 𝑈}, 𝑉)`, arrives when the use is instantiated, before its components have bounds,
@@ -281,6 +309,7 @@ A contribution arriving at a position narrows every kind of candidate:
 | --- | --- | --- | --- |
 | a base | keep the rows with that base there | ruled out | keep the rows stating that base there |
 | a type parameter an assumption names there (`narrow_param`) | all dropped | ruled out | keep the rows naming it there |
+| a type parameter with an assumed supertype | all dropped | ruled out | keep the rows naming a supertype reached through stated parameter bounds |
 | any other type parameter | its bound is offered in its place; with no bound, `MissingRequirement` | as for the bound | as for the bound |
 | a product | all dropped | applied, or pending while an assumption states the product | keep the rows stating that product there |
 
@@ -324,8 +353,9 @@ a pair. The conditions the rule mints start from the same assumptions as the obl
 `Equatable({T, U}, {V, W})`, lowered to `Equatable(T, V)` and `Equatable(U, W)`, answers each
 field's condition.
 
-Deposit reads instances and assumptions: once every surviving row agrees on an associated type, it
-is deposited, and it may be a parameter, so `x + y` under `requires a: Addable(T, T)` gives the
+Instances and assumptions contribute the associated type on which the surviving rows agree. A
+refining operator also requires agreement on its value predicate. The associated type can be a
+parameter, so `x + y` under `requires a: Addable(T, T)` gives the
 member parameter `a::Output`, below `T` where the clause bounds it `a::Output <: T`. An assumption
 of an unnamed requirement leaves the position open in the body.
 
@@ -352,6 +382,13 @@ parameters join its head's variables (`TraitInstance::params`), with their bound
 `TraitInstance::bounds`, which selection checks against the condition's settled associated types.
 `lower_requirements` lowers a clause that names none, an instance function's restated one.
 
+A subtype item outside `forall` bounds a type parameter of the definition (`bound_type_param`):
+`L <: P` adds `L` to `P`'s lower bounds, and `P <: U` gives an unbounded `P` the kind
+`SubtypesOf(U)` and adds `U` to a bounded `P`'s upper bounds. Between two parameters the later one
+is `P`. Either side naming a parameter declared at or after `P`, a hole, and an item bounding no
+type parameter are refused. A function type's clause parses the item too,
+and `split_forall_clause` moves it to the `forall` it belongs to.
+
 - **Products of one shape** are read through the product rule, the one instance a product
   satisfies the trait by: the requirement states the trait of each field's components, paired by
   field name. `Equatable({T, U}, {V, W})` lowers to `Equatable(T, V)` and `Equatable(U, W)`.
@@ -368,7 +405,15 @@ is refused until
 [chl-spec.md, "8.7 Transactions as contextual parameters"](../../../docs/chl-spec.md#87-transactions-as-contextual-parameters)
 is implemented. For the check that every parameter is determined, a member parameter of a
 requirement whose operands are determined counts as determined, and so does a parameter a hole in
-a member's bound became.
+a member's bound became, and a parameter whose lower bounds name only determined parameters.
+
+A wildcard clause retains its family and exclusions. In `Effect except Raise(T)`, each call
+substitutes its own `T` in the excluded type. An inferred trait requirement's associated
+effect takes its value from the instance selected at that call, including when a method call
+waits for the type of its receiver. A handler on the path from the requirement to the
+result filters the selected effect just as it filters an effect supplied by a callback. A bound
+excluding transaction commits still allows the instance to raise an integer. A bound excluding
+`Raise(Int)` makes an otherwise unreachable `except Int` an error at the definition.
 
 ### Bounded associated types
 
@@ -403,23 +448,32 @@ module declares.
 
 ## Instantiation
 
-The `Var` arm instantiates every binding through `PolyScheme::instantiate_with_params`, which
-freshens the body, the bounds and the `requires` clause through one copy (`Instance`):
+A variable that reads a generalized binding instantiates its `PolyType`. The binding shares
+that type across uses. Each use substitutes its own parameters and binders throughout the
+body and premises (`SchemeUse`). The solver receives each subtype premise in turn, with
+its guard and substitutions. A variable that reads a monomorphic binding has the
+binding's type.
 
 1. Each type parameter above the scheme's cutoff maps to a fresh variable `𝛼` at the use's level,
    in the use's telescope, through `FreshenCache::params`, and the body freshens through it. A
-   family parameter maps to a fresh variable in the use's telescope extended by one fresh binder
-   per index (`FreshenCache::family_params`). An application of it is that variable with those
-   binders renamed to the application's terms, which suspends on the variable, so the bounds the
-   suspension receives reach the variable through the rename. A function whose codomain holds an
-   application is freshened with the codomain opened at its binder, so the terms name it.
+   family parameter's replacement is a `Type::Family` over the index domains in the scheme's
+   declaration. A fresh variable stands under the family's binders. An ordinary parameter's
+   replacement is that variable alone. Applying the family substitutes its binders by the
+   application's terms. A rename suspends on the variable, and the bounds the suspension receives
+   reach it through the rename. Freshening a codomain that holds a family application opens it at
+   the function's binder so the application's terms can name that binder.
 2. For each parameter with bound `𝐵`, the arm records `𝛼 <: 𝐵[𝛼/𝑃]`, the bound freshened through
-   the same cache.
+   the same cache, `𝛼 <: 𝑈[𝛼/𝑃]` for each of its upper bounds `𝑈`, and `𝐿[𝛼/𝑃] <: 𝛼` for each of
+   its lower bounds `𝐿`. A family's bounds relate family types pointwise, over the same index
+   domains. Both forms are subtype premises. Instantiation produces them through
+   `FreshenCache::parameter_bounds`.
 3. For each requirement of the scheme's `requires` clause, the arm calls `require_trait` over the
    substituted operands, then records `𝑜 <: 𝛼ₒ` from the obligation's associated variable `𝑜` to
    the substituted associated type. A quantified requirement is renamed to binders of the use's
-   own, which nothing it passes constrains, and its obligation is minted with them entered
-   (`require_stated`), so the use proves it with `k` abstract.
+   own, including references to earlier binders in their index types
+   (`TraitRequirement::with_binders_named`). The use checks the requirement with those names
+   bound at their index types (`require_stated`), so its refinements can read those types and
+   nothing the use passes constrains the indices.
 
 A failure in 2 or 3 is blamed on the use, with a secondary label at the bound or the
 requirement as written
@@ -431,13 +485,22 @@ states.
 
 ## Specialization
 
-A specialization clone is freshened with `FreshenLevel::Preserve`, and the level of a parameter says
-whose it is, relative to the cutoff:
+Graph specialization and re-emission allocate their own parameter values
+([Instantiation](#instantiation)). Re-emission retains the written parameter declarations and types each
+parameter's bound under the preceding parameter values, as the generic check does
+(`InferCtx::written_parameter_bounds`). Its bound edges constrain the parameter value at its
+own index binders (`ParameterValue::bound_edges`). A written application of an inferred family
+is substituted after emission of its arguments, before the annotation's binders close.
+Neither the bound variables nor their recorded constraints from the generic check are required
+for this form of specialization.
+
+A specialization clone using graph freshening is freshened with `FreshenLevel::Preserve`, and the
+level of a parameter says whose it is, relative to the cutoff:
 
 | Parameter | Freshened to |
 | --- | --- |
 | at the cutoff's next level: the specialized binding's own | a fresh variable at that level |
-| deeper: a definition's nested in the clone | a new `TypeParam`, at the same level and with its bound freshened |
+| deeper: a definition's nested in the clone | a new `TypeParam`, at the same level and with its bound and stated bounds freshened |
 | at or below the cutoff: an enclosing definition's | itself |
 
 The clone's pin against the use's instantiation type ties each fresh variable to the use's types
@@ -452,7 +515,8 @@ a bound, as for a parameter `x <: T`, the variable takes the types flowing in th
 parameter. No per-use table is kept: cloning re-mints node identities, so a table keyed by a use's
 `NodeId` would miss the uses inside a clone.
 
-Each of the binding's own parameters with a bound is below it in the clone, `𝛼 <: 𝐵[𝛼/𝑃]`, as at an
+Each of the binding's own parameters with a bound is below it in the clone, `𝛼 <: 𝐵[𝛼/𝑃]`, below
+each of its upper bounds, and above each of its lower bounds, `𝐿[𝛼/𝑃] <: 𝛼`, as at an
 instantiation. The definition checked alone discharges an edge through a parameter's bound without
 naming the parameter: `a.at` on `a: T` with `T <: {at: B}` relates `B` to the projection and not
 `T`. A parameter that stands only in another's bound, `B` there, reaches the use's types through
@@ -488,20 +552,12 @@ bounds transitively, replaces it. That a reset obligation resolves
 follows from the use having satisfied every requirement at the same types; one that did not would
 be an error the definition alone does not raise, which is reported at the use.
 
-An instantiation keeps its obligation copies' assumptions. It is a type at the use, not code that
-runs there, so no copy of it has to select an instance: the use's obligation for each requirement of
-the scheme checks the parameter at the use's types ([Instantiation](#instantiation)). A
-specialization clone is code that runs at the use's types, so its copies select their instances
-there, and the reset is what lets them.
-
-Every copy made for a use is also answered under the assumptions in scope at the use
-(`FreshenCache::use_assumptions`): an obligation copy where nothing the definition assumed about its
-trait answers it, and every ordering requirement copy. The use's run records its instantiation's
-ordering copies and checks them once emission ends (`check_loop_orders`).
-Specialization copies are made after that check and decided when settling.
+Instantiation allocates an obligation for each scheme requirement in the caller's assumptions.
+It does not copy the definition's narrowed assumptions or candidates. Specialization clones
+that copy solver state still use the reset and redelivery described above.
 
 The binding's own parameters are known by identity, the ids of its annotation's parameters
-(`SpecializeFrame::own_params`, carried to freshening as `FreshenCache::own_params`), not by level:
+(`SpecializeFrame::own_params`, carried to freshening as `FreshenScope::Specialization::own_params`), not by level:
 a sibling definition's parameters can sit at the same level, and an obligation copied from its body
 must keep its rows. The rows a copy keeps can name a definition nested in the clone, whose
 parameters the clone re-mints, so they are freshened through the same cache
@@ -643,13 +699,27 @@ hashed tree holds one after inference.
 
 ## Printing an inferred polymorphic type
 
-`poly_for_display` (`ccl::infer::solver::display`) renders a type as an `InferredPoly`: a
-`PolyType` over declared parameters, one per variable above a cutoff, as lowering writes one, with
-the joins and meets the notation cannot write recorded beside it. An annotation mismatch against a
-`Poly` (`InferError::PolyAnnotationMismatch`) uses it for the right-hand side's type, with the
-cutoff at the binding's level, so `pick: forall (T) {T, T} => T = add` reports `add` as
-`forall (A, B) {A, B} => r::Output requires r: Addable(A, B)`, written in CHL by
-`chl_print::chl_inferred_poly`.
+A generalized binding has one `PolyScheme` over its checked type and the residual constraints
+it reaches. Module interface presentation retains that `PolyType`, including the native
+premises (`scheme_for_display`). The printer assigns names to declarations in their lexical
+quantifiers. It reads neither the solver that checked the definition nor a solver that
+instantiates it.
+
+CHL does not express every native premise. Where a type retains native kind or capability
+relations, the diagnostic notation writes those declarations and relations explicitly, with
+accepted and provided capabilities named at their type positions. This notation is not a CHL
+annotation. The absence of a constraint from the source grammar does not permit omitting it
+from a displayed contract. Minimization of the scheme also reduces what its presentation
+must state.
+
+An annotation mismatch can occur before a type has been generalized. The live diagnostic
+projection (`poly_for_display`) compacts that type for a message; it does not produce the
+scheme a call instantiates. The following rules describe that projection.
+
+For a partially annotated type, the diagnostic projection starts with the written parameters
+in declaration order. Each inferred type or capability parameter follows them. In `def apply(A, f, x: A) => Int: f(x)`, the callback accepts the same `A` as `x`, and its
+effects vary at each call. Written requirements occupy the first slots so that a proof in the
+body refers to the same requirement when the scheme also infers one.
 
 - **One term.** The type is compacted together with the operands and associated types of every
   obligation watching a variable it reaches, and the positions of each conditional ordering
@@ -680,6 +750,17 @@ cutoff at the binding's level, so `pick: forall (T) {T, T} => T = add` reports `
   type stays a parameter, even where what is joined is a deposit every instance the definition
   sees agrees on, which is no fact of an abstract `r`
   ([type-inference.md](type-inference.md), "What an obligation determines").
+- **Unboxed elements.** The rendering can name an element demand on an open collection
+  when the demand holds over its whole domain and reads no chosen witness. The domain is
+  printed as `_`. A demand on a particular selected value remains a constraint on that view.
+- **Settled requirements.** An obligation the body has answered at operands no use gives a value
+  is no requirement (`settled_obligations`). A use gives values to the variables at the type's
+  argument positions and to the enclosing scope's. A value given to a variable reaches the
+  variables above it, the positions a structural bound of it receives into, and, once it reaches
+  an operand, the obligation's associated types. `def count(xs): n := 0; for x in xs: n := n + 1;
+  n` answers `Addable` from `0` and `1` alone, so it prints as
+  `forall (A, B, C) A => Int requires r: Iterable(A), r::Elements <: B |=> C, Orderable(B, B)`
+  rather than with `r1: Addable(C, Int)` and `n`'s type a parameter.
 - **Parameters.** Each variable above the cutoff that survives simplification becomes a parameter,
   named `A`, `B`, … in order, skipping a spelling a type parameter in the type already has. The
   order puts each parameter after the parameters its bound names, as a written `forall` must
@@ -692,7 +773,8 @@ cutoff at the binding's level, so `pick: forall (T) {T, T} => T = add` reports `
   `\x -> y` as `forall (A) A => ‹?𝑛›`.
 - **Predicates.** The types inside the result's refinement predicates are resolved when the error
   is raised, as `coalesce_for_error` resolves them, so `chl_print` can tell a read of a collection
-  (`ys[_]!`) from a call.
+  (`ys[_]!`) from a call. A refinement remains on its position when the base of that position
+  becomes a type parameter. The position also keeps the definitions the predicate reads.
 - **Bounds.** The type beside a parameter at a negative position is its bound. A parameter that
   occurs once was eliminated by simplification, so its bound is written inline:
   `def at(a): a.at` prints as `forall (A) {at: A} => A`, and `def both(a): (a.at, a)` as
@@ -700,15 +782,79 @@ cutoff at the binding's level, so `pick: forall (T) {T, T} => T = add` reports `
   bound ([chl-spec.md, "Tuple width"](../../../docs/chl-spec.md#tuple-width)), so a position
   holding one is a parameter of its own bounded by it, and `def first(t): t.0` prints as
   `forall (A, B <: {A, ..}) B => A`.
-- **Requirements.** Each obligation becomes a requirement unless every operand is concrete, which
-  the definition already answered. Refinements are dropped, since an instance row matches a base
-  whatever its refinements. An obligation a product answered is stated by its components.
-- **Joins.** A join or meet the notation cannot write is an `InferredPoly::joins` entry, its
-  operands the parameters and type that meet there, and a parameter stands in its place, written
-  as its operands: `A ∨ {Int where _ == 1}` where a parameter and a concrete type meet at a
-  positive position (`def f(c, a): a if c else 1`), `A ∨ B` where two parameters do, and `A ∧ B`
-  at a negative one.
+- **Requirements.** Each obligation becomes a requirement unless the definition answered it:
+  every operand is concrete, or it is a settled requirement (above). Refinements are dropped,
+  since an instance row matches a base whatever its refinements. An obligation a product answered
+  is stated by its components.
+- **Joins.** A join at a positive position is a parameter its operands are stated below, after
+  the parameters they name: `def f(c, a): a if c else 1` prints as
+  `forall (A, B) (Bool, A) => B requires A <: B, {Int where _ == 1} <: B`. Each join of one set of
+  variables and one type is one parameter, wherever it stands.
+- **Meets.** A meet at a negative position is dually a parameter its operands are stated above:
+  where two variables meet, `C` under `C <: A, C <: B`.
 
-An obligation's requirement is read off its own operand positions, so a freshened copy has to hold
-every operand. Freshening a copy freshens every operand of the original, not only those the type
-being freshened reaches: the variable a literal flows into is reached through no type.
+An obligation's requirement names every operand, including an operand the body type does not
+reach directly. The diagnostic projection reads those positions; generalization records the
+actual requirement's operands as premise types.
+
+### Instantiating an inferred contract
+
+The type of a checked definition is a root of the solver's constraint graph. The binding
+quantifies the variables above its level. Generalization eliminates internal variables
+whose constraints admit a type in the remaining graph; a use instantiates the residual
+constraints into its own graph. Captured variables remain shared where they stand.
+
+An internal variable occurring only in identity-frame subtype relations and with one
+lower bound can take that bound as its type. In
+`A <: v <: B₁, ... , v <: Bₙ` there is such a `v` exactly when
+`A <: B₁, ... , A <: Bₙ`. Dually a single upper bound can supply the variable.
+The variable and its representative must have the same level, telescope and witness
+scope, and the representative must continue to reach the variable's kind constraints.
+Every occurrence other than an ordinary identity-frame edge keeps the variable in the
+graph. The elimination rewrites the endpoints of the remaining edges and conjoins their
+records. Generalization does not choose a solution for a parameter visible to a caller.
+
+The remaining type variables become parameters. A variable under value binders becomes a
+family over their index types. The residual subtype graph reduces to a basis with the same
+reachability within each context. Trait requirements state the actual operand and associated
+types, not the candidates that were narrowed to answer them. Kinding premises state a type and
+its required kind. Generalization reads the checked graph, not the definition's expressions.
+
+A binding's scheme holds a `PolyType`. Each subtype premise holds a lower and an upper `Type`.
+A pointwise premise binds its indices once over both endpoints. The comparison can use facts
+from the index types. An index type may read earlier binders in the premise's telescope.
+
+A subtype premise may carry a mapping from each endpoint's context into the comparison
+context. The mappings carry discharges, joins, and witness eliminations. The premise includes
+the types of its local comparison binders, and a guarded premise checks under its predicate
+in the comparison context. Generalization retains these comparisons as distinct edges when
+their mappings or guards differ.
+
+A generated family with reciprocal bounds over its full typed index scope can take the
+projected type given by those bounds. The projection must cover the source's witness scope,
+and the family's kind must have no independent constraint. An identity mapping covers two types
+with the same witness scope. Generalization reads the reciprocal bounds before computing the
+subtype basis. If another part of the scheme reads the family, generalization stores one defining
+equality with the original projection mapping. The subtype basis treats its endpoints as one
+vertex in that comparison scope. The definition reads earlier parameters. Instantiation applies
+the mapping to the source type and uses the result at each family application. The same
+substitution suspends when the source's witnesses are still unresolved at the call.
+
+Trait requirements hold their operand types. Instantiation replaces each quantified parameter
+with the same instance throughout the body, the premises, and their mappings. A term in any
+of these positions can refer to a trait premise's proof. A use allocates its obligations before
+instantiating its types, so every term refers to the caller's obligation even when a family
+application records the term in a solver edge. The caller records each subtype premise through
+ordinary subtyping in the comparison context. Written parameter bounds use the same entry point.
+
+An ordinary type parameter introduces a fresh function kind at each use. Generalization
+expresses a private unconstrained kind of such a parameter through the parameter declaration
+alone, as an annotation does. A kind shared with another type position or carrying a constraint
+has its own declaration.
+
+The instantiation records the premises in the caller's ordinary solver. A capture is an
+endpoint of a premise, not a source of copied watches. A written annotation supplies its
+stated requirements alongside the body. No call instantiates a type rendered for a diagnostic.
+
+**Planned:** Generalization of barrier relations, scoped proof applications, and typed
+lexical facts in the checked graph.

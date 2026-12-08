@@ -1,5 +1,5 @@
-//! The `requires` and `causes` clauses of a `def` and of a written function type, lowered to
-//! the [`Written`] clauses a [`Type::Fun`](crate::ccl::Type::Fun) carries into inference
+//! Lowering the `requires` and `causes` clauses of a `def` or a written function type
+//! to the [`CapabilityClause`] that [`Type::Fun`](crate::ccl::Type::Fun) carries into inference
 //! (`docs/chl-spec.md`, "Writing requirements and effects").
 //!
 //! A `requires` clause holds trait requirements beside context requirements. The trait ones
@@ -18,8 +18,8 @@ use super::stmts::lower_type_expr;
 use super::{LoweringContext, LoweringError};
 use crate::ccl::Name;
 use crate::ccl::capabilities::{
-    Capability, CapabilitySet, ClauseParam, Effect, Every, Family, Owner, Raised, Requirement,
-    Written, pruned,
+    Capability, CapabilityClause, CapabilitySet, ClauseParam, Effect, Every, Family, Owner, Raised,
+    Requirement, pruned,
 };
 use crate::ccl::infer::solver::traits::Trait;
 use crate::ccl::provenance::NodeId;
@@ -78,7 +78,7 @@ pub(super) fn lower_clauses(
     site: Site,
     written_at: Span,
     ctx: &mut LoweringContext,
-) -> Result<Option<Written>, LoweringError> {
+) -> Result<Option<CapabilityClause>, LoweringError> {
     let at = match (requires.span, causes.span) {
         (None, None) if site == Site::Def => return Ok(None),
         (None, None) => written_at,
@@ -217,11 +217,12 @@ pub(super) fn lower_clauses(
         .collect();
     let open_requires = bound(requires, hole_requires, site)?;
     let open_causes = bound(causes, hole_causes, site)?;
-    Ok(Some(Written {
+    Ok(Some(CapabilityClause {
         set,
         open_requires,
         open_causes,
-        at,
+        at: Some(at),
+        check_input: false,
         of_def: site == Site::Def,
         of_instance: None,
     }))
@@ -632,7 +633,7 @@ fn context_requirement(
         return Ok(Lowered::Capability(
             Requirement::written_orderable_if_required_by(
                 positions,
-                crate::ccl::capabilities::Capabilities::written(written),
+                crate::ccl::capabilities::Capabilities::from_clause(written),
             ),
         ));
     }

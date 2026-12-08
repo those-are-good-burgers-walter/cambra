@@ -33,6 +33,93 @@ fn test_function_def_scalar(#[case] code: &str, #[case] expected: Value) {
     check_scalar(code, expected);
 }
 
+#[rstest]
+#[timeout(Duration::from_secs(10))]
+#[case::result_context(
+    indoc! {"
+        def f(k: Int):
+            []
+        xs: _ |=> Int = f(2)
+        ys: _ |=> String = f(2)
+        sum(xs) + sum([1 for y in ys])
+    "},
+    Value::Int(0),
+)]
+#[case::lexical_capture(
+    indoc! {"
+        base = 3
+        def f(k):
+            k + base
+        def g(base):
+            f(base)
+        g(4)
+    "},
+    Value::Int(7),
+)]
+#[case::local_boxed_collection(
+    indoc! {"
+        def f(choice):
+            xs: List(Int) = box([1, 2]) if choice else box([4])
+            [x + 1 for x in xs]
+        sum(f(True)) + sum(f(False))
+    "},
+    Value::Int(10),
+)]
+#[case::call_in_a_collection_predicate(
+    indoc! {"
+        def above(x, k):
+            x > k
+        def f(k):
+            [x for x in [1, 2, 3] if above(x, k)]
+        sum(f(1))
+    "},
+    Value::Int(5),
+)]
+#[case::nested_capture(
+    indoc! {"
+        def f(a):
+            def g(b):
+                a + b
+            g(1)
+        f(2) + f(3)
+    "},
+    Value::Int(7),
+)]
+fn specialization_with_a_scalar_input(#[case] code: &str, #[case] expected: Value) {
+    check_scalar(code, expected);
+}
+
+#[rstest]
+#[timeout(Duration::from_secs(10))]
+#[case::product(
+    indoc! {"
+        def f(p):
+            p.0 + p.1
+        f((1, 2))
+    "},
+    Value::Int(3),
+)]
+#[case::collection(
+    indoc! {"
+        def f(xs):
+            sum(xs)
+        f([1, 2, 3])
+    "},
+    Value::Int(6),
+)]
+#[case::nominal(
+    indoc! {"
+        type Counter = Int
+        def same(x):
+            x
+        same(Counter::new(3)).extract()
+    "},
+    Value::Int(3),
+)]
+fn specialization_with_a_closed_structural_input(#[case] code: &str, #[case] expected: Value) {
+    check_scalar(code, expected);
+}
+
 // A function passed as an argument reaches its call. In a multi-argument function the
 // parameter is a component of the argument tuple, so the call's callee is a projection of
 // that tuple until the inliner folds it (`src/ccl/design/optimization.md`, "Functions held
@@ -125,6 +212,20 @@ fn a_callee_chosen_by_a_conditional_is_refused() {
             (inc if c else dbl)(5)
         "},
         "a called expression must be a name, a field (`(r.f)(x)`), a call",
+    );
+}
+
+/// A call applies a function, not a collection, even where the collection's keys fit the
+/// argument (`docs/chl-spec.md`, "3.8 Function calls"): a collection is looked up.
+#[test]
+fn calling_a_collection_is_refused() {
+    check_compile_error(
+        indoc! {"
+            pub def go(c: Int |=> Int) => Int:
+                c(1)
+            1
+        "},
+        "a compute function ⇒ and a data collection ⤇ met at one position",
     );
 }
 
@@ -636,6 +737,31 @@ fn an_error_a_use_causes_in_the_body_is_reported_at_the_use() {
     check_compile_error(code, "[<test>:4:1]");
 }
 
+#[test]
+fn a_reemitted_argument_keeps_its_contribution_origin() {
+    use cambra::ccl::context::CompileError;
+    let code = indoc! {r#"
+        def f(a):
+            x = a if a > 0 else "s"
+            1
+        f(1)
+    "#};
+    let mut ctx = GlobalContext::default();
+    let consumer: Box<dyn Consumer> = Box::new(|| {});
+    let Err(errors) = compile_program(&mut ctx, &LoadedProgram::test(code), consumer) else {
+        panic!("the inconsistent body must be rejected");
+    };
+    let [CompileError::Infer { related, .. }] = errors.as_slice() else {
+        panic!("expected one inference error, got {errors:?}");
+    };
+    let contributions: Vec<_> = related
+        .iter()
+        .filter(|(_, label)| label.starts_with("contributes {Int"))
+        .map(|(span, _)| span.start)
+        .collect();
+    assert_eq!(contributions, [code.rfind("f(1)").unwrap()]);
+}
+
 // A call that fails against a definition the definition alone already rejects reports the
 // definition's error, at the definition: `a` is read both as a tuple and as a record.
 #[rstest]
@@ -753,6 +879,32 @@ fn test_collection_udf_through_poly_wrapper_two_element_types() {
         g = \ys -> f(ys)
         sum(g([1, 2, 3])) + sum(g(["a", "b"]))"#};
     check_scalar(code, Value::Int(5));
+}
+
+#[test]
+fn a_collection_wrapper_preserves_each_boxs_keys() {
+    check_scalar(
+        indoc! {r#"
+            copy = \xs -> [x for x in xs]
+            wrap = \ys -> copy(ys)
+            a = box([1, 2])
+            b = box([3, 4, 5])
+            sum(wrap(a)) + sum(wrap(b))
+        "#},
+        Value::Int(15),
+    );
+}
+
+#[test]
+fn a_collection_wrapper_preserves_the_element_type_for_its_consumer() {
+    check_compile_error(
+        indoc! {r#"
+            copy = \xs -> [x for x in xs]
+            wrap = \ys -> copy(ys)
+            sum(wrap(["a", "b"]))
+        "#},
+        "Type mismatch for `sum`: expected Int, found String",
+    );
 }
 
 // Generator `def` chained through a poly wrapper at two element types — the
@@ -1138,6 +1290,43 @@ fn alias_carries_the_requirements_of_its_binding() {
     );
 }
 
+/// Each call through the local alias supplies the values used by the filter and
+/// has the effect of evaluating it. The handler covers both calls.
+#[test]
+fn a_local_alias_keeps_the_returned_filter_and_its_effect() {
+    check_scalar(
+        indoc! {"
+            def p(x):
+                if x == 3:
+                    raise 100 + x
+                x > 1
+            def keep(xs, k):
+                [x + k for x in xs if p(x + k)]
+            def caught(n: Int) => Int causes nothing:
+                f = keep
+                try:
+                    sum(f([0, 1, 2], n))
+                except Int as e:
+                    e
+            caught(7) + caught(1)
+        "},
+        Value::Int(127),
+    );
+}
+
+#[rstest]
+#[case::exact("numbers: Int => Int = id")]
+#[case::bounded("numbers <: (Int => Int) = id")]
+fn a_written_alias_checks_its_own_domain(#[case] binding: &str) {
+    let source = indoc::formatdoc! {r#"
+        def id(x):
+            x
+        {binding}
+        numbers("abc")
+    "#};
+    check_compile_error(&source, "expected Int, found String");
+}
+
 // An alias of a monomorphic binding stays monomorphic. `m`'s variables sit one
 // level above its binding, as a generalized binding's do, so this pins that
 // generalization asks whether the name is a generalized binding rather than
@@ -1379,4 +1568,34 @@ fn a_returned_comprehension_reading_a_parameter_beside_its_source() {
         "},
         Value::Int(9),
     );
+}
+
+#[test]
+fn repeated_polymorphic_filter_uses_share_their_specialization() {
+    use cambra::ccl::context::{Phase, compile_to};
+    use cambra::ccl::names::SyntheticKind;
+    use cambra::ccl::{Expr, Name, TypedExprNode};
+
+    let code = indoc! {r#"
+        p = \x -> x == x
+        g = \xs -> [x for x in xs if p(x)]
+        a = g([1, 2])
+        b = g([1, 2])
+        c = g(["a", "b"])
+        sum(a) + sum(b) + sum([1 for z in c])
+    "#};
+    let expr = compile_to(&LoadedProgram::test(code), Phase::Infer)
+        .expect("the repeated filter uses type-check");
+    fn count(expr: &Expr) -> usize {
+        let own = match &expr.node {
+            TypedExprNode::Let { binding, .. } => usize::from(matches!(
+                &binding.name,
+                Name::Synthetic { kind: SyntheticKind::Mono(source), .. } if source.base() == "p"
+            )),
+            _ => 0,
+        };
+        expr.fold_children(own, |total, child| total + count(child))
+    }
+    assert_eq!(count(&expr), 2);
+    check_scalar(code, Value::Int(8));
 }

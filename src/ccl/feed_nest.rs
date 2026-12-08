@@ -549,6 +549,7 @@ fn rebuild_let(
         },
         user_annotation,
         capabilities,
+        input_mark: None,
         own_capabilities: crate::ccl::capabilities::Capabilities::none(),
         // TODO(preserve): hand-rolled preserve — fold into `Expr::preserve`.
         node_id,
@@ -688,6 +689,7 @@ fn rebuild_nest(
             node,
             user_annotation,
             capabilities,
+            input_mark,
             own_capabilities,
             node_id,
             site,
@@ -711,6 +713,7 @@ fn rebuild_nest(
                     ty: Type::Hole,
                     user_annotation,
                     capabilities,
+                    input_mark,
                     own_capabilities,
                     node_id,
                     site,

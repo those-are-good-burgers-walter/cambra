@@ -513,7 +513,7 @@ A sum `𝑐 : Σ (σ : 𝐾). 𝐷[σ] ⤇ 𝑉` is a pair of a witness and a co
 pair's two projections:
 
 - `σᵢ(𝑐)` is the `i`th witness, as a type, counting the sum's binders outermost first
-  (`Type::WitnessProjection`). It is how a type outside the sum names `σ`, which no reference to
+  (`Type::CollectionProjection`). It is how a type outside the sum names `σ`, which no reference to
   `σ` can do outside the sum's own type.
 - `unbox(𝑐)` is the collection, at the type `(𝐷 ⤇ 𝑉)[σ ↦ σ₁(𝑐)]` (`Builtin::Unbox`), every
   binder of the sum read as its projection.
@@ -521,10 +521,18 @@ pair's two projections:
 `unbox` inverts `box`: `box` pairs a collection with the one candidate its domain is, and
 `unbox(box(𝑥))` is `𝑥` over `σ₁(box(𝑥))`, which erasure rewrites to that candidate.
 
+The scheme's `Keys(𝑐)` projection names the whole key type of the value `𝑐`. The key type of a
+plain collection is its domain. The key type of a sum is that domain with its witnesses read
+through the value. A structural collection bound supplies the invariant domain of an abstract value.
+Generalization can replace a witness substitution on that domain with the collection projection.
+An upper collection type supplies the domain. If the stored comparison uses another witness
+scope, two bounds through the same positional rename establish equality after projection.
+The held term carries the upper collection type into scheme instantiation.
+
 A projection is a candidate like any other: the domain of `𝑐` outside its type is `𝐷[σ ↦ σ₁(𝑐)]`,
 built by the substitution realization and erasure already perform (`instantiate_witness`). So a
 sum over `σ` has domain `σ₁(𝑐)`, a filtered one `{σ₁(𝑐) | 𝑞}`, and one over a product of two
-binders `(σ₁(𝑐), σ₂(𝑐))`. A plain collection binds no witness and has no projection.
+binders `(σ₁(𝑐), σ₂(𝑐))`.
 
 The subscript counts the sum's binders, not its candidates, the term selects which value's witness
 is meant, and nesting adds no positions. Two examples:

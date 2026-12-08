@@ -25,13 +25,14 @@ use crate::ccl::{
 
 use super::context::InferCtx;
 use super::schemes::{OpSignature, OperatorResult};
+use super::solver::scheme::SchemeUse;
 use super::typing::{LetScheme, MethodCallsEnd, Typing};
 use super::{product, variant_type};
 use crate::ccl::Duplicate;
 use crate::ccl::infer::solver::traits::{
     Assoc, MethodRow, MethodTarget, Signature, StdTrait, Trait, function_over, replace_params,
 };
-use crate::ccl::infer_var::Origin;
+use crate::ccl::infer_var::{Origin, TelescopeWalk};
 use crate::ccl::ty::TraitRequirement;
 use std::collections::HashMap;
 
@@ -179,56 +180,31 @@ fn emit_node_inner(
         TypedExprNode::Var(name) => {
             emit_group_member_for(name, ctx)?;
             ctx.note_use(name);
+            ctx.remember_specialization_scope(name);
+            let channel_names = ctx.take_channel_names(node_id);
+            let site = ctx.instantiation_site(node_id);
             match ctx.scopes.lookup(name) {
                 None => return Err(ctx.raise(InferError::UnboundVariable(name.to_string()))),
+                Some(binding) if binding.poisoned => ctx.fresh(),
                 Some(binding) => {
-                    let instance = if binding.generalized {
-                        binding.scheme.instantiate_with_params(
+                    let ty = if binding.generalized {
+                        let scheme = binding.scheme.clone();
+                        let scheme_use = scheme.at_use(
                             &mut ctx.solver,
                             ctx.level,
                             &ctx.telescope,
-                            node_id,
+                            site,
                             &ctx.assumptions,
-                        )
+                            channel_names,
+                        );
+                        check_instance(scheme_use, name, node_id, ctx)?
                     } else {
-                        super::solver::scheme::Instance {
-                            ty: binding.scheme.body.clone(),
-                            bounds: Vec::new(),
-                            requires: Vec::new(),
-                            capability_copies: Default::default(),
-                            obligations: Vec::new(),
-                        }
+                        debug_assert!(
+                            channel_names.is_empty(),
+                            "a monomorphic binding quantifies no channel domains"
+                        );
+                        binding.scheme.monomorphic_type()
                     };
-                    // A block's bound copied with the definition is failed by what this use
-                    // passes, so it is reported here.
-                    for copy in instance.capability_copies.values() {
-                        copy.note_use(ctx.solver(), node_id);
-                    }
-                    for (instantiation, bound, bound_at) in instance.bounds {
-                        let check = |ctx: &mut InferCtx| {
-                            ctx.require_sub(&instantiation, &bound, &|| {
-                                format!("the bound of a type parameter of `{name}`")
-                            })
-                        };
-                        ctx.with_demand_at(bound_at.map(Origin::Written), check)?;
-                    }
-                    // Each requirement becomes an obligation at this use's types, minted
-                    // as an operator's is; the associated type it names receives what the
-                    // obligation settles (`src/ccl/design/type-parameters.md`,
-                    // "Instantiation").
-                    for r in &instance.requires {
-                        let at = || format!("the requirement {}(…) of `{name}`", r.trait_);
-                        let obligation = require_stated(r, node_id, &at, ctx)?;
-                        ctx.link_requirement_effects(r, &obligation, &instance.capability_copies);
-                    }
-                    // A requirement inference added to the scheme is answered at this use too:
-                    // the use's copies of its associated effect types hold what the use's copy
-                    // of its obligation selects.
-                    for copy in &instance.obligations {
-                        for (assoc, var) in copy.take_effects() {
-                            ctx.link_effect(copy, assoc, var);
-                        }
-                    }
                     // A read inside a `match` arm over this name knows what the arm matched
                     // (`src/ccl/design/type-inference.md`, "Arm facts").
                     let narrowing: Vec<Refinement> = ctx
@@ -238,9 +214,9 @@ fn emit_node_inner(
                         .flat_map(|(_, refinements)| refinements.iter().cloned())
                         .collect();
                     if narrowing.is_empty() {
-                        instance.ty
+                        ty
                     } else {
-                        Type::refined(instance.ty, narrowing.into_iter().collect())
+                        Type::refined(ty, narrowing.into_iter().collect())
                     }
                 }
             }
@@ -268,9 +244,10 @@ fn emit_node_inner(
             if let Type::Infer(v) = &arg {
                 v.fun_kind().stamp_data(ctx.solver());
             }
-            let term = crate::ccl::ty::HeldTerm::new(Expr::var(c.clone()).with_ty(arg.clone()));
-            let result =
-                crate::ccl::subst::Subst::eliminating(term).apply_type_in(ctx.solver(), &arg);
+            let result = ctx.scoped(&c, &arg, |ctx| {
+                let term = crate::ccl::ty::HeldTerm::new(Expr::var(c.clone()).with_ty(arg.clone()));
+                crate::ccl::subst::Subst::eliminating(term).apply_type_in(ctx.solver(), &arg)
+            });
             Type::pi_in(ctx.solver(), c, arg, result)
         }
 
@@ -313,7 +290,9 @@ fn emit_node_inner(
         // Cast: rebuild `value`'s function type with `target`'s domain refinements.
         // See [`emit_cast`] (shared with `check_node`).
         TypedExprNode::Cast { value, target } => emit_cast(value, target, ctx)?,
-        TypedExprNode::Apply { function, argument } => emit_apply(function, argument, ctx)?,
+        TypedExprNode::Apply { function, argument } => {
+            emit_apply(function, argument, expr.input_mark.take(), ctx)?
+        }
 
         // Scheme-based rules: the registry lookup (which scheme for this op)
         // is Emit-specific, so the dispatcher resolves it and hands the
@@ -369,21 +348,30 @@ fn emit_node_inner(
 
         TypedExprNode::Record(fs) => emit_record(fs, ctx)?,
 
-        TypedExprNode::Proj(key) => {
-            // The projection's function type is built here: seed it with a
-            // fresh var that `emit_proj` ties to `domain ⇒ codomain`, or with the
-            // function of the dependent tuple its application found it projecting
-            // (`emit_apply`).
-            let seed = match recorded_ty.lets_distributed().peel_refinements() {
-                Type::Fun {
-                    binder: FunBinder::Whole(_),
-                    domain,
-                    ..
-                } if matches!(domain.former(), Type::DepTuple(_)) => recorded_ty.clone(),
-                _ => ctx.fresh(),
-            };
-            emit_proj(key, &seed, expr.node_id, ctx)?
-        }
+        TypedExprNode::Proj(key) => match recorded_ty.lets_distributed().peel_refinements() {
+            Type::Fun {
+                binder: FunBinder::Whole(_),
+                domain,
+                ..
+            } if matches!(domain.former(), Type::DepTuple(_)) => {
+                emit_proj(key, &recorded_ty, expr.node_id, ctx)?
+            }
+            _ => {
+                let field = ctx.fresh();
+                let requirement = proj_requirement(key, field.clone(), ctx);
+                let domain = match key {
+                    ProjKey::Field(_) => requirement,
+                    ProjKey::Index(_) => {
+                        // The argument supplies the tuple's width. Its open
+                        // requirement is only an upper bound on the domain.
+                        let domain = ctx.fresh();
+                        ctx.require_sub(&domain, &requirement, &|| projection(key))?;
+                        domain
+                    }
+                };
+                Type::fun(domain, field)
+            }
+        },
 
         TypedExprNode::List(elts) => emit_list(elts, &recorded_ty, ctx)?,
 
@@ -734,23 +722,33 @@ pub(super) fn emit_annotation_predicates<C: Typing>(
     ty: &mut Type,
     ctx: &mut C,
 ) -> Result<(), LocatedInferError> {
+    emit_type_predicates(ty, ctx)
+}
+
+fn emit_type_predicates<C: Typing>(ty: &mut Type, ctx: &mut C) -> Result<(), LocatedInferError> {
     match ty {
         // Runs *before* `normalize_annotation`, so a bounded annotation is still a
         // `BoundedHole` here: recurse into the bound, or a predicate written inside one
         // (`x <: {Int | p}`) never gets typed.
-        Type::BoundedHole(bound) => emit_annotation_predicates(bound, ctx),
-        // A program never writes a `let` in a type; only a scope exit makes one.
-        Type::Let(_) => unreachable!("an annotation holds a `let` type: {ty:?}"),
+        Type::BoundedHole(bound) => emit_type_predicates(bound, ctx),
+        // A compact contract can retain a local definition read by its predicate.
+        Type::Let(l) => {
+            let mut body = l.body.clone();
+            ctx.scoped_type_let(l, |ctx| emit_type_predicates(&mut body, ctx))?;
+            std::rc::Rc::make_mut(l).body = body;
+            Ok(())
+        }
         Type::Refinement(inner, refinements) => {
+            emit_type_predicates(inner, ctx)?;
             // The annotation's refinements are bare over REFINEMENT_BINDER, just
             // like a cast target's — bind the element over the refined base and
             // check `Bool`. The base can name a declared type parameter, which the
             // element sees as the opened one.
             let domain = ctx.refinement_domain(inner);
             refinements.try_rewrite_each(|_, r| {
-                ctx.in_written_type(|ctx| emit_bare_predicate(r, &domain, ctx))
+                ctx.in_type_predicate(|ctx| emit_bare_predicate(r, &domain, ctx))
             })?;
-            emit_annotation_predicates(inner, ctx)
+            Ok(())
         }
         // A codomain reading the binder is typed opened, with the binder in scope at the
         // domain, and closed again.
@@ -765,12 +763,12 @@ pub(super) fn emit_annotation_predicates<C: Typing>(
             ctx.check_written(capabilities)?;
             for w in fun_kind.witnesses_mut() {
                 for t in w.types_mut() {
-                    emit_annotation_predicates(t, ctx)?;
+                    emit_type_predicates(t, ctx)?;
                 }
             }
-            emit_annotation_predicates(d, ctx)?;
+            emit_type_predicates(d, ctx)?;
             if binder.is_none() || !crate::ccl::subst::references_enclosing_function(c) {
-                return emit_annotation_predicates(c, ctx);
+                return emit_type_predicates(c, ctx);
             }
             // The codomain is typed opened, with the binder's names in scope at their types,
             // and closed again.
@@ -799,11 +797,11 @@ pub(super) fn emit_annotation_predicates<C: Typing>(
         // The body is typed opened, with each binder in scope at its domain, and closed again.
         Type::Family { binders, body } => {
             for (_, t) in binders.iter_mut() {
-                emit_annotation_predicates(t, ctx)?;
+                emit_type_predicates(t, ctx)?;
             }
             // A constant family's body reads no binder, so it is typed where the family stands.
             if binders.iter().all(|(n, _)| n.is_none()) {
-                return emit_annotation_predicates(body, ctx);
+                return emit_type_predicates(body, ctx);
             }
             let names: Vec<Name> = binders
                 .iter()
@@ -846,17 +844,21 @@ pub(super) fn emit_annotation_predicates<C: Typing>(
                     }
                 });
             }
-            typed
+            typed?;
+            if let Some(applied) = ctx.apply_written_family(app) {
+                *ty = applied;
+            }
+            Ok(())
         }
         Type::Tuple(ts) | Type::OpenTuple(ts) | Type::Nominal(_, ts) => {
             for t in ts.iter_mut() {
-                emit_annotation_predicates(t, ctx)?;
+                emit_type_predicates(t, ctx)?;
             }
             Ok(())
         }
         Type::Split { input, output } => {
-            emit_annotation_predicates(input, ctx)?;
-            emit_annotation_predicates(output, ctx)
+            emit_type_predicates(input, ctx)?;
+            emit_type_predicates(output, ctx)
         }
         // Each component is typed opened, with the components before it in scope at their
         // types, and closed again, as a family's body is.
@@ -888,23 +890,23 @@ pub(super) fn emit_annotation_predicates<C: Typing>(
         }
         Type::Record(fs) => {
             for (_, t) in fs.iter_mut() {
-                emit_annotation_predicates(t, ctx)?;
+                emit_type_predicates(t, ctx)?;
             }
             Ok(())
         }
         Type::Variant(tags, _) => {
             for (_, t) in tags.iter_mut() {
-                emit_annotation_predicates(t, ctx)?;
+                emit_type_predicates(t, ctx)?;
             }
             Ok(())
         }
-        Type::History { function, .. } => emit_annotation_predicates(function, ctx),
+        Type::History { function, .. } => emit_type_predicates(function, ctx),
         Type::Base(_)
         | Type::UIntRange(_)
         | Type::DataSource(_)
         | Type::ChanDom(..)
         | Type::WitnessRef(_)
-        | Type::WitnessProjection(_)
+        | Type::CollectionProjection(_)
         | Type::Txn
         | Type::Hole
         | Type::BarrierHole(_)
@@ -915,7 +917,7 @@ pub(super) fn emit_annotation_predicates<C: Typing>(
         // Reached only after `emit_let` has opened the `Poly`, so its parameters
         // are registered when a predicate in the body mentions one. The bounds were
         // typed as they were opened (`Typing::open_poly`).
-        Type::Poly(poly) => emit_annotation_predicates(&mut std::rc::Rc::make_mut(poly).body, ctx),
+        Type::Poly(poly) => emit_type_predicates(&mut std::rc::Rc::make_mut(poly).body, ctx),
     }
 }
 
@@ -927,7 +929,7 @@ fn under_scope<C: Typing>(
     ctx: &mut C,
 ) -> Result<(), LocatedInferError> {
     match scope.split_first() {
-        None => emit_annotation_predicates(body, ctx),
+        None => emit_type_predicates(body, ctx),
         Some(((name, bound), rest)) => ctx.scoped(name, bound, |ctx| under_scope(rest, body, ctx)),
     }
 }
@@ -983,60 +985,39 @@ fn emit_bare_predicate<C: Typing>(
         // binder is bound in one place
         // (`src/ccl/design/type-inference.md`, "Every binder is bound in one place").
         crate::ccl::scope::freshen_bound_names(pred, crate::ccl::Ids::Fresh);
+        let element = Name::fresh("elem");
+        crate::ccl::subst::Subst::rename(Name::elem(), element.clone())
+            .rewrite_expr_in(ctx.solver(), pred);
         typed = ctx
-            .scoped(&Name::elem(), domain, |ctx| ctx.subexpr(pred))
+            .scoped(&element, domain, |ctx| ctx.subexpr(pred))
             .and_then(|pred_ty| {
                 ctx.require_sub(&pred_ty, &prim(BaseType::Bool), &|| {
                     "refinement predicate".to_string()
                 })
             });
+        crate::ccl::subst::Subst::rename(element, Name::elem()).rewrite_expr_in(ctx.solver(), pred);
     });
     typed
 }
 
-/// Apply a binary scheme: instantiate, build the expected call shape,
-/// constrain_subtype. Returns the fresh result variable.
-///
-/// Only the **monomorphic** binary operators come here — `and`/`or`/… and `++`,
-/// whose signatures are fixed (`Bool → Bool → Bool`, `String → String → String`).
-/// Nothing is shared between an operand and the result, so a refined operand simply
-/// flows into a concrete domain and the refinement stops there; the operands
-/// therefore enter verbatim.
-///
-/// The polymorphic operators — arithmetic and comparison — have no scheme at all:
-/// their requirement is a trait ([`Typing::require_trait`]).
-fn apply_binary_scheme<C: Typing>(
+/// Check an operator's curried signature against its operands. A closed atomic result is
+/// already the type of the application. A result that depends on an operand, such as
+/// the element returned by an aggregate, is inferred from the same constraint.
+fn apply_operator_scheme<C: Typing>(
     ctx: &mut C,
     scheme: &PolyScheme,
-    left: &Type,
-    right: &Type,
+    operands: &[&Type],
     at: &dyn Fn() -> String,
 ) -> Result<Type, LocatedInferError> {
     let body = ctx.instantiate(scheme);
-    let result = ctx.fresh();
-    let expected = fun(left.clone(), fun(right.clone(), result.clone()));
-    ctx.require_sub(&body, &expected, at)?;
-    Ok(result)
-}
-
-/// Unlike [`apply_binary_scheme`], the operand keeps its refinements, and the
-/// asymmetry is deliberate on both counts. The unary *operators* are monomorphic
-/// (`Int → Int`, `Bool → Bool`), so nothing is shared with the result and a refined
-/// operand simply flows into the base. The other user is **aggregates**, whose
-/// operand is a *collection* — its refinements describe that collection's domain (a
-/// filtered source), which the rule must see, not discard.
-/// Apply a unary scheme. Used for UnaryOp and Aggregate. For an
-/// aggregate the scheme is the full operator type `(α → γ) → γ`, so the
-/// operand is the input collection (function) itself.
-fn apply_unary_scheme<C: Typing>(
-    ctx: &mut C,
-    scheme: &PolyScheme,
-    operand: &Type,
-    at: &dyn Fn() -> String,
-) -> Result<Type, LocatedInferError> {
-    let body = ctx.instantiate(scheme);
-    let result = ctx.fresh();
-    let expected = fun(operand.clone(), result.clone());
+    let result = body
+        .closed_call_result(operands.len())
+        .cloned()
+        .unwrap_or_else(|| ctx.fresh());
+    let expected = operands
+        .iter()
+        .rev()
+        .fold(result.clone(), |ty, operand| fun((*operand).clone(), ty));
     ctx.require_sub(&body, &expected, at)?;
     Ok(result)
 }
@@ -1346,6 +1327,7 @@ fn bind_parameter<C: Typing>(
     if param.user_annotation.is_none() {
         ctx.type_annotation_predicates(&mut simple)?;
     }
+    ctx.seed_parameter(param, &mut simple)?;
     param.ty = simple.clone();
     ctx.prepare_place_read(param, &simple)?;
     Ok(simple)
@@ -1504,6 +1486,7 @@ pub(super) fn emit_cast<C: Typing>(
 pub(super) fn emit_apply<C: Typing>(
     function: &mut Expr,
     argument: &mut Expr,
+    input_mark: Option<crate::ccl::lower::Mark>,
     ctx: &mut C,
 ) -> Result<Type, LocatedInferError> {
     // The **checked** lookup `c[k]`, intercepted rather than given a scheme. A scheme
@@ -1592,6 +1575,27 @@ pub(super) fn emit_apply<C: Typing>(
         } else {
             raw_arg_ty.clone()
         };
+        // A structural collection is its own `Iterable::Elements`. A known data kind
+        // proves this rule before the call needs an operand or associated type slot.
+        if let TypedExprNode::TraitFn {
+            trait_,
+            function: name,
+            operands,
+            assoc,
+            ..
+        } = &function.node
+            && trait_.is_std(StdTrait::Iterable)
+            && name.as_str() == crate::ccl::infer::solver::traits::ITERABLE_ELEMENTS
+            && matches!(operands.as_slice(), [Type::Hole])
+            && assoc.is_empty()
+            && function.user_annotation.is_none()
+            && ctx.iterates_itself(&arg_ty)
+        {
+            function.node = TypedExprNode::Builtin(crate::ccl::Builtin::Id);
+            function.ty = Type::fun(arg_ty.clone(), arg_ty.clone());
+            emit_function(function, ctx)?;
+            return Ok(arg_ty);
+        }
         // A method call's function is resolved here, the argument now typed: the receiver's
         // type picks the candidate that replaces the placeholder.
         if matches!(function.node, TypedExprNode::Method { .. }) {
@@ -1661,7 +1665,8 @@ pub(super) fn emit_apply<C: Typing>(
         .user_annotation
         .as_ref()
         .and_then(Type::fun_kind)
-        .cloned();
+        .cloned()
+        .or_else(|| ctx.kind_by_use(input_mark));
     // A trait function's failure names the function, which a loop's source calls without
     // spelling it (`docs/chl-spec.md`, "4.6 `for` — iteration"), and a tuple's projection
     // names itself, since a tuple pattern applies one the program never wrote.
@@ -2124,6 +2129,14 @@ fn require_single_obligation<C: Typing>(
         OperatorResult::Fixed(base, refinement) => {
             let (_, obligation) =
                 ctx.require_trait(trait_, operator_node_id, operand_types, None, at)?;
+            let obligation = if obligation
+                .get()
+                .is_some_and(|check| check.discharged_scalar_check(operand_types))
+            {
+                CallObligation::default()
+            } else {
+                obligation
+            };
             let result = Type::Base(base.clone());
             let ty = refine_result(
                 ctx.solver(),
@@ -2135,40 +2148,6 @@ fn require_single_obligation<C: Typing>(
             Ok((ty, obligation))
         }
     }
-}
-
-/// A scheme-typed operator's result, refined by what the operator states of it.
-///
-/// The refinement rides the scheme's own result base and not `result`, the variable the rule
-/// minted for it: a refinement around a variable is dropped where the variable resolves. A
-/// scheme stating a refinement is monomorphic (`and`, `or`, `not`), so its result base is the
-/// innermost codomain of its body.
-fn refine_scheme_result(
-    solver: &mut Solver,
-    operator_node_id: NodeId,
-    scheme: &PolyScheme,
-    result: Type,
-    refinement: Option<crate::ccl::RefinementTemplate>,
-    operand_exprs: &[&Expr],
-) -> Type {
-    if refinement.is_none() {
-        return result;
-    }
-    let mut base = &scheme.body;
-    while let Type::Fun { codomain, .. } = base {
-        base = codomain;
-    }
-    debug_assert!(
-        matches!(base, Type::Base(_)),
-        "a scheme stating a refinement of its result has a base result, not `{base}`"
-    );
-    refine_result(
-        solver,
-        operator_node_id,
-        refinement,
-        base.clone(),
-        operand_exprs,
-    )
 }
 
 /// `result` refined by `refinement` applied to the operand terms, under a recording naming the
@@ -2277,13 +2256,12 @@ pub(super) fn emit_binop<C: Typing>(
     let at = || crate::ccl::chl_print::chl_operator(&op);
     match sig {
         OpSignature::Scheme(scheme, refinement) => {
-            let result = apply_binary_scheme(ctx, scheme, &left_ty, &right_ty, &at)?;
-            let ty = refine_scheme_result(
+            let result = apply_operator_scheme(ctx, scheme, &[&left_ty, &right_ty], &at)?;
+            let ty = refine_result(
                 ctx.solver(),
                 operator_node_id,
-                scheme,
-                result,
                 *refinement,
+                result,
                 &[left, right],
             );
             Ok((ty, CallObligation::default()))
@@ -2315,13 +2293,12 @@ pub(super) fn emit_unary<C: Typing>(
     };
     match sig {
         OpSignature::Scheme(scheme, refinement) => {
-            let result = apply_unary_scheme(ctx, scheme, &inner_ty, &at)?;
-            let ty = refine_scheme_result(
+            let result = apply_operator_scheme(ctx, scheme, &[&inner_ty], &at)?;
+            let ty = refine_result(
                 ctx.solver(),
                 operator_node_id,
-                scheme,
-                result,
                 *refinement,
+                result,
                 &[inner],
             );
             Ok((ty, CallObligation::default()))
@@ -2594,7 +2571,7 @@ pub(super) fn emit_copair<C: Typing>(
         let ty = emit_value_read(e, ctx)?;
         // Each operand is a collection (function); its codomain joins into the
         // shared `cod_var`, its domain becomes the variant tag for operand `i`.
-        let (dom, cod) = ctx.as_function(&ty, &|| "an operand of `++`".to_string())?;
+        let (dom, cod) = ctx.as_collection(&ty, &|| "an operand of `++`".to_string())?;
         // The codomain left this element's Σ behind, so the edge carries it.
         let binders = ty.sum_binders();
         ctx.require_sub_under(&cod, &binders, &cod_var, &[], &|| {
@@ -2722,7 +2699,7 @@ pub(super) fn emit_aggregate<C: Typing>(
         }
         AggregateKind::Drain | AggregateKind::Sole => "this expression".to_string(),
     };
-    let result = apply_unary_scheme(ctx, scheme, &input_ty, &at)?;
+    let result = apply_operator_scheme(ctx, scheme, &[&input_ty], &at)?;
     // `max` and `min` return an element of what they consume, so the scheme already gives it a
     // type; what the scheme cannot say is that the elements must be *orderable*
     // against each other, `Orderable(γ, γ)` (`docs/chl-spec.md`, "Trait
@@ -2804,6 +2781,7 @@ fn emit_let_definition<C: Typing>(
     body: Option<&Expr>,
     ctx: &mut C,
 ) -> Result<(LetScheme, bool), LocatedInferError> {
+    ctx.retain_definition(binding, bound_expr);
     ctx.in_statement(bound_expr.node_id(), |ctx| {
         emit_let_definition_inner(binding, bound_expr, body, ctx)
     })
@@ -2886,7 +2864,7 @@ fn emit_let_definition_inner<C: Typing>(
     // (`docs/chl-spec.md`, "Associated functions and methods").
     let end = match (defined, generalize) {
         (false, _) => MethodCallsEnd::Failed,
-        (true, true) => MethodCallsEnd::Generalized(scheme_ty.clone()),
+        (true, true) => MethodCallsEnd::Generalized,
         (true, false) => MethodCallsEnd::Monomorphic,
     };
     for error in ctx.close_method_calls(end) {
@@ -2912,12 +2890,7 @@ fn emit_let_definition_inner<C: Typing>(
     };
     if defined && generalize {
         ctx.settle_effect_links_since(links_before, &scheme_ty);
-        let noted = match binding.annotation_ty() {
-            Some(poly @ Type::Poly(_)) => poly,
-            _ => &scheme_ty,
-        };
-        ctx.note_scheme(&binding.name, noted);
-        ctx.note_definition(&scheme_ty, binding.annotation_ty(), bound_expr);
+        ctx.note_definition(&scheme_ty, bound_expr);
     }
     Ok((scheme, defined))
 }
@@ -3221,7 +3194,7 @@ fn emit_let_bound<C: Typing>(
         // value may depend on its position").
         let key = Name::fresh("__key");
         let domain = Type::ChanDom(
-            binding.name.clone(),
+            ctx.channel_domain_name(&binding.name, bound_expr.node_id()),
             crate::ccl::ChanLevel(dv.level(ctx.solver())),
         );
         let element = ctx.scoped(&key, &domain, |ctx| ctx.fresh());
@@ -3250,16 +3223,18 @@ fn emit_let_bound<C: Typing>(
     // name, so this is the scope they belong in.
     let mut annotation_typed = true;
     if let Some(ann) = &mut binding.user_annotation {
-        // The Poly's parameters are open at the right-hand side's level. A predicate
-        // naming one must mint its operand variables there too; the element binding
-        // is monomorphic and reads the opened parameter, not a new instantiation.
-        let typed = if poly.is_some() {
+        // A generalized function owns the predicates in its written signature.
+        // Their local variables belong at the level of its right-hand side.
+        let typed = if poly.is_some() || matches!(ann.ty.fun_kind(), Some(FunKind::Compute)) {
             ctx.in_let_rhs(|ctx| emit_annotation_predicates(&mut ann.ty, ctx))
         } else {
             emit_annotation_predicates(&mut ann.ty, ctx)
         };
         if let Err(error) = typed {
             ctx.recover(error, reads_before)?;
+            annotation_typed = false;
+        } else if !defined && super::context::impure_annotation(ctx.solver(), &ann.ty).is_some() {
+            // An invalid annotation cannot supply a type for a failed initializer.
             annotation_typed = false;
         }
     }
@@ -3736,7 +3711,9 @@ fn proj_requirement<C: Typing>(key: &ProjKey, field_ty: Type, ctx: &mut C) -> Ty
             positions.push(field_ty);
             Type::OpenTuple(positions)
         }
-        ProjKey::Field(name) => Type::Record(vec![(name.clone(), field_ty)]),
+        ProjKey::Field(name) => {
+            Type::Record(vec![(name.required_at(ctx.current_node()), field_ty)])
+        }
     }
 }
 
@@ -3749,9 +3726,8 @@ fn projection(key: &ProjKey) -> String {
 /// we decompose it into `(domain, codomain)` and require the domain to carry
 /// field `k` typed at the codomain.
 ///
-/// Emit seeds `node_ty` from a known dependent input in `emit_apply`. Otherwise
-/// `provide_function` lower-bounds a fresh seed with `domain ⇒ codomain`.
-/// Check reads the recorded function type directly.
+/// `emit_apply` supplies the known dependent input. Check reads the recorded
+/// function type directly.
 ///
 /// A **dependent** projection reaches here: `lambda_elim`'s pairing rule carries a
 /// refinement that reads one component into the other's type, so `.k`'s codomain
@@ -3764,15 +3740,14 @@ pub(super) fn emit_proj<C: Typing>(
     node_id: NodeId,
     ctx: &mut C,
 ) -> Result<Type, LocatedInferError> {
-    // A projection seeded as a function of the dependent tuple it projects (`emit_apply`)
-    // already has its shape; any other node supplies one.
+    // Read the shape `emit_apply` supplied without adding another function demand.
     let (domain, codomain) = match node_ty.lets_distributed().peel_refinements() {
         Type::Fun {
             domain, codomain, ..
         } if matches!(domain.former(), Type::DepTuple(_)) => {
             ((**domain).clone(), (**codomain).clone())
         }
-        _ => ctx.provide_function(node_ty, &|| projection(key))?,
+        _ => ctx.as_function(node_ty, &|| projection(key))?,
     };
     let codomain = crate::ccl::subst::open_codomain_in(ctx.solver(), node_ty, &codomain);
     if let (ProjKey::Index(k), Type::DepTuple(components)) = (key, domain.peel_refinements()) {
@@ -4208,7 +4183,7 @@ fn emit_nominal_scrutinee<C: Typing>(
     ctx: &mut C,
 ) -> Result<Vec<Type>, LocatedInferError> {
     let scrut_ty = emit_value_read(scrut, ctx)?;
-    let args = fresh_nominal_args(decl, ctx);
+    let args = nominal_arguments(decl, ctx, false);
     let expected = Type::Nominal(decl.clone(), args.clone());
     ctx.require_sub(&scrut_ty, &expected, &|| "the matched value".to_string())?;
     // A constructor no arm names is one the scrutinee's refinement rules out: its arm is
@@ -4422,63 +4397,183 @@ fn gathered_type(solver: &mut Solver, ty: &Type) -> Option<Type> {
     }
 }
 
-/// Mint the obligation the requirement `r` states at the types it names, as an operator's
-/// is minted, and give each associated type it names what the obligation settles
-/// (`src/ccl/design/type-parameters.md`, "Instantiation").
-fn require_stated(
+/// Check the bounds, requirements, and predicates of one function use.
+fn check_instance(
+    mut scheme_use: SchemeUse,
+    name: &dyn std::fmt::Display,
+    node_id: NodeId,
+    ctx: &mut InferCtx,
+) -> Result<Type, LocatedInferError> {
+    let result = emit_instance(&mut scheme_use, name, node_id, ctx);
+    ctx.remember_channel_names(node_id, scheme_use.channel_names());
+    result
+}
+
+fn emit_instance(
+    scheme_use: &mut SchemeUse,
+    name: &dyn std::fmt::Display,
+    node_id: NodeId,
+    ctx: &mut InferCtx,
+) -> Result<Type, LocatedInferError> {
+    // A family application can record a term naming any of the scheme's proofs as
+    // soon as its type is transported. Give those proofs their identities first.
+    let demands: Vec<_> = scheme_use
+        .poly
+        .requires
+        .iter()
+        .enumerate()
+        .map(|(index, r)| prepare_stated(r, &scheme_use.requirement_binders(index), node_id, ctx))
+        .collect();
+    let proofs: Vec<_> = demands
+        .iter()
+        .map(|d| std::rc::Rc::clone(&d.obligation))
+        .collect();
+    scheme_use.attach_proofs(&proofs);
+    let mut ty = scheme_use.body(ctx.solver());
+    let requirements = scheme_use.requirements(ctx.solver());
+    let clause_parameters = scheme_use.clause_parameters();
+    for var in clause_parameters.values() {
+        var.note_use(ctx.solver(), node_id);
+    }
+    let kinds = scheme_use.function_kinds(ctx.solver());
+    let capabilities = scheme_use.capabilities(ctx.solver());
+    kinds.emit(ctx.solver());
+    let capability_effects = capabilities.emit(ctx.solver(), node_id);
+    if !clause_parameters.is_empty()
+        || ty.holds_type(&|ty| {
+            matches!(ty, Type::Fun { capabilities, .. }
+                if capabilities.clause().is_some_and(|clause| !clause.is_materialized()))
+        })
+    {
+        ty = ctx.normalize_instance_clauses(&ty, &clause_parameters);
+    }
+    let at_bound = || format!("the bound of a type parameter of `{name}`");
+    for i in 0..scheme_use.poly.subtypes.len() {
+        if scheme_use.poly.subtypes[i].defines_family {
+            continue;
+        }
+        let relation = scheme_use.subtype(ctx.solver(), i);
+        ctx.require_relation(&relation, &at_bound)?;
+    }
+    // Memberships can introduce parameters too. Read them before finding the
+    // transitive set of declared parameter bounds and check them after the bounds.
+    let memberships = scheme_use.memberships(ctx.solver());
+    for relation in scheme_use.parameter_bounds(ctx.solver()) {
+        ctx.require_relation(&relation, &at_bound)?;
+    }
+    for membership in memberships {
+        let at = || format!("the kinding premise of `{name}`");
+        let new_names: Vec<_> = membership
+            .binders
+            .iter()
+            .map(|(n, _)| Name::fresh_like(n))
+            .collect();
+        let renamed = {
+            let _g = crate::ccl::provenance::enter(
+                node_id,
+                "infer.quantified_membership",
+                crate::ccl::provenance::Nature::Machinery,
+            );
+            membership.with_binders_named(&mut ctx.solver, &new_names)
+        };
+        under_binders(&renamed.binders, ctx, &mut |ctx: &mut InferCtx| {
+            ctx.require_membership(&renamed.ty, &renamed.kind, &at)
+        })?;
+    }
+    for (r, demand) in requirements.iter().zip(demands) {
+        let at = || format!("the requirement {}(…) of `{name}`", r.trait_);
+        let obligation = emit_stated(r, demand, &at, ctx)?;
+        ctx.link_requirement_effects(r, &obligation, &clause_parameters);
+    }
+    for (owner, premise, assoc) in capability_effects {
+        ctx.link_effect(&proofs[premise], assoc, owner);
+    }
+    Ok(ty)
+}
+
+/// Prove a quantified requirement under new binders with the same index types.
+fn quantified_trait(r: &TraitRequirement, node_id: NodeId, ctx: &mut InferCtx) -> TraitRequirement {
+    if r.binders.is_empty() {
+        return r.clone();
+    }
+    let fresh: Vec<Name> = r.binders.iter().map(|(n, _)| Name::fresh_like(n)).collect();
+    let _g = crate::ccl::provenance::enter(
+        node_id,
+        "infer.quantified_requirement",
+        crate::ccl::provenance::Nature::Machinery,
+    );
+    r.with_binders_named(&mut ctx.solver, &fresh)
+}
+
+fn requested_members(r: &TraitRequirement) -> Vec<Assoc> {
+    let mut requested = Vec::new();
+    for (name, _) in &r.assoc {
+        if !requested.contains(name) {
+            requested.push(name.clone());
+        }
+    }
+    requested
+}
+
+fn prepare_stated(
+    r: &TraitRequirement,
+    binders: &[Name],
+    node_id: NodeId,
+    ctx: &mut InferCtx,
+) -> super::context::TraitDemand {
+    ctx.under_binders(binders, |ctx| {
+        ctx.with_demand_at(r.at, |ctx| {
+            ctx.prepare_trait_obligation(r.trait_.clone(), node_id, &requested_members(r), None)
+        })
+    })
+}
+
+fn emit_stated(
+    r: &TraitRequirement,
+    demand: super::context::TraitDemand,
+    at: &dyn Fn() -> String,
+    ctx: &mut InferCtx,
+) -> Result<std::rc::Rc<crate::ccl::infer::solver::traits::TraitObligation>, LocatedInferError> {
+    if let Some(refinement) = &r.output_refinement {
+        demand.obligation.refine_output(refinement.clone());
+    }
+    let mut demand = Some(demand);
+    under_binders(&r.binders, ctx, &mut |ctx: &mut InferCtx| {
+        let args = r.args.iter().collect::<Vec<_>>();
+        let (settled, obligation) = ctx.with_demand_at(r.at, |ctx| {
+            ctx.emit_trait_obligation(demand.take().expect("one submission"), &args, at)
+        })?;
+        let requested = requested_members(r);
+        for (member, named) in &r.assoc {
+            let supplied = &settled[requested.iter().position(|n| n == member).unwrap()];
+            ctx.require_sub(supplied, named, at)?;
+        }
+        Ok(obligation)
+    })
+}
+
+/// Allocate and record the trait premise as an ordinary obligation.
+pub(super) fn require_stated(
     r: &TraitRequirement,
     node_id: NodeId,
     at: &dyn Fn() -> String,
     ctx: &mut InferCtx,
 ) -> Result<std::rc::Rc<crate::ccl::infer::solver::traits::TraitObligation>, LocatedInferError> {
-    // A quantified requirement holds at every value of its binders, so the use proves it at
-    // binders of its own, which nothing it passes constrains (`docs/chl-spec.md`, "Family
-    // parameters").
-    if !r.binders.is_empty() {
-        let fresh: Vec<Name> = r.binders.iter().map(|(n, _)| Name::fresh_like(n)).collect();
-        let at_fresh = {
-            let _g = crate::ccl::provenance::enter(
-                node_id,
-                "infer.quantified_requirement",
-                crate::ccl::provenance::Nature::Machinery,
-            );
-            TraitRequirement {
-                binders: Vec::new(),
-                ..r.with_binders_named(&mut ctx.solver, &fresh)
-            }
-        };
-        return under_binders(&fresh, ctx, &mut |ctx: &mut InferCtx| {
-            require_stated(&at_fresh, node_id, at, ctx)
-        });
-    }
-    let names: Vec<Assoc> = r.assoc.iter().map(|(n, _)| n.clone()).collect();
-    let require = |ctx: &mut InferCtx| {
-        ctx.require_trait_obligation(
-            r.trait_.clone(),
-            node_id,
-            &r.args.iter().collect::<Vec<_>>(),
-            &names,
-            None,
-            at,
-        )
-    };
-    let (settled, obligation) = ctx.with_demand_at(r.at.map(Origin::Written), require)?;
-    for (settled, (_, named)) in settled.iter().zip(&r.assoc) {
-        ctx.require_sub(settled, named, at)?;
-    }
-    Ok(obligation)
+    let r = quantified_trait(r, node_id, ctx);
+    let binders: Vec<_> = r.binders.iter().map(|(name, _)| name.clone()).collect();
+    let demand = prepare_stated(&r, &binders, node_id, ctx);
+    emit_stated(&r, demand, at, ctx)
 }
 
-/// Run `f` with each of `names` entered, outermost first.
+/// Check under the quantified binders' types, outermost first.
 fn under_binders<R>(
-    names: &[Name],
+    binders: &[(Name, Type)],
     ctx: &mut InferCtx,
     f: &mut dyn FnMut(&mut InferCtx) -> R,
 ) -> R {
-    use crate::ccl::infer_var::TelescopeWalk;
-    match names.split_first() {
+    match binders.split_first() {
         None => f(ctx),
-        Some((first, rest)) => ctx.under_binder(first, |ctx| under_binders(rest, ctx, f)),
+        Some(((name, ty), rest)) => ctx.scoped(name, ty, |ctx| under_binders(rest, ctx, f)),
     }
 }
 
@@ -4683,11 +4778,8 @@ fn reached_target(
     }
 }
 
-/// Emit the function of a block each method call selected since the last call reaches, and
-/// instantiate it where the call stands ([`MethodTarget::Member`]). Run as each node's rule
-/// ends, so a call selected while emission is inside a rule has its method's type once that
-/// rule is done, and before a definition is generalized. A failure fails the rule, whose
-/// other selected calls report nothing.
+/// Check each newly selected method at its use site before generalizing the enclosing
+/// definition. A pending block member must be emitted before its scheme is available.
 pub(super) fn instantiate_selected_methods(ctx: &mut InferCtx) -> Result<(), LocatedInferError> {
     loop {
         let Some(call) = ({
@@ -4696,16 +4788,41 @@ pub(super) fn instantiate_selected_methods(ctx: &mut InferCtx) -> Result<(), Loc
         }) else {
             return Ok(());
         };
-        let (member, node) = call.selected_member();
+        let at = call.method_use();
+        let node = at.site.node;
         let prev = ctx.enter_node(node);
-        let instantiated = emit_group_member_for(&member, ctx).and_then(|()| {
-            ctx.note_use(&member);
-            let scheme = match ctx.scopes.lookup(&member) {
-                Some(bound) => bound.scheme.clone(),
-                None => return Err(ctx.raise(InferError::UnboundVariable(member.to_string()))),
+        let instantiated = (|| {
+            let member_scheme;
+            let scheme = match call.selected_target() {
+                MethodTarget::Scheme(scheme) => scheme,
+                MethodTarget::Member(member) => {
+                    emit_group_member_for(member, ctx)?;
+                    ctx.note_use(member);
+                    let bound = ctx.scopes.lookup(member).ok_or_else(|| {
+                        ctx.raise(InferError::UnboundVariable(member.to_string()))
+                    })?;
+                    member_scheme = bound.scheme.clone();
+                    &member_scheme
+                }
             };
-            ctx.instantiate_method(&call, &scheme)
-        });
+            let channels = ctx.take_channel_names(node);
+            let scheme_use = scheme.at_use(
+                &mut ctx.solver,
+                at.level,
+                &at.telescope,
+                at.site,
+                &at.assumptions,
+                channels,
+            );
+            let level = std::mem::replace(&mut ctx.level, at.level);
+            let telescope = std::mem::replace(&mut ctx.telescope, at.telescope);
+            let assumptions = std::mem::replace(&mut ctx.assumptions, at.assumptions);
+            let checked = check_instance(scheme_use, &call.trait_.name(), node, ctx);
+            ctx.assumptions = assumptions;
+            ctx.telescope = telescope;
+            ctx.level = level;
+            ctx.deposit_method(&call, checked?)
+        })();
         ctx.leave_node(prev);
         if let Err(error) = instantiated {
             ctx.selected_methods.borrow_mut().clear();
@@ -4869,9 +4986,11 @@ pub(super) fn emit_variant_ctor<C: Typing>(
     Ok(variant_type(tags))
 }
 
-/// The constructor `ctor` of the nominal type `decl` builds `decl` applied to fresh
-/// arguments, with the payload below the constructor's parameter type at those arguments
-/// (`src/ccl/design/nominal-types.md`, "The constructor rule").
+/// The constructor `ctor` of the nominal type `decl` builds `decl` with the payload
+/// below the constructor's parameter type (`src/ccl/design/nominal-types.md`,
+/// "The constructor rule"). A constructor function uses its declared type parameters
+/// for the nominal arguments so that the result and its refinements name the same types.
+/// A nullary constructor takes fresh arguments.
 ///
 /// The parameter type is compared with its refinements stripped. The node is only the
 /// body of the function its declaration lowers to, whose annotation states the parameter
@@ -4891,7 +5010,7 @@ pub(super) fn emit_nominal_ctor<C: Typing>(
             decl.name
         )
     });
-    let args = fresh_nominal_args(decl, ctx);
+    let args = nominal_arguments(decl, ctx, !declared.params.is_empty());
     let instantiated = decl.instantiate(ctx.solver(), &declared.payload(), &args);
     let expected = crate::ccl::ccl_utils::strip_refinements_in(ctx.solver(), &instantiated);
     let expected = ctx.normalize(&expected);
@@ -4924,13 +5043,13 @@ pub(super) fn emit_nominal_ctor<C: Typing>(
     ))
 }
 
-/// A fresh argument for each parameter of `decl`: a variable, and for a family parameter the
-/// family over fresh binders whose body is a variable minted under them, so it may read them,
-/// as a function's codomain variable is minted inside its binder
+/// Use the constructor function's ordinary arguments where available. A fresh family is
+/// a variable minted under its index binders, like a function's codomain variable
 /// (`src/ccl/design/nominal-types.md`, "Family parameters").
-fn fresh_nominal_args<C: Typing>(
+fn nominal_arguments<C: Typing>(
     decl: &crate::ccl::nominal::NominalDecl,
     ctx: &mut C,
+    uses_declared_arguments: bool,
 ) -> Vec<Type> {
     fn under<C: Typing>(binders: &[(Name, Type)], ctx: &mut C) -> Type {
         match binders.split_first() {
@@ -4941,12 +5060,12 @@ fn fresh_nominal_args<C: Typing>(
     let mut args: Vec<Type> = decl
         .params
         .iter()
-        .map(|p| {
-            if p.arity == 0 {
-                ctx.fresh()
-            } else {
-                Type::Hole
-            }
+        .map(|p| match p.arity {
+            0 if uses_declared_arguments => ctx
+                .type_parameter_argument(p.id)
+                .unwrap_or_else(|| ctx.fresh()),
+            0 => ctx.fresh(),
+            _ => Type::Hole,
         })
         .collect();
     for (i, p) in decl.params.iter().enumerate() {
@@ -5744,8 +5863,78 @@ fn returned_node(e: &Expr) -> NodeId {
 #[cfg(test)]
 mod review_tests {
     use super::*;
-    use crate::ccl::capabilities::{Capabilities, CapabilitySet, Repr};
+    use crate::ccl::capabilities::{Capabilities, Repr};
     use crate::ccl::{BinOpKind, CompareKind, Lit, TypedExpr};
+
+    #[rstest::rstest]
+    #[case::unrestricted("forall (E <: Effect) (Int => Int causes E) => Int causes E", false)]
+    #[case::excluded(
+        "forall (E <: Effect except AffectWorld) (Int => Int causes E) => Int causes E",
+        true
+    )]
+    fn a_callback_supplies_the_result_effect_of_its_own_instance(
+        #[case] annotation: &str,
+        #[case] rejected: bool,
+    ) {
+        use crate::ccl::capabilities::{
+            Blame, CapabilityCheckpoint, CapabilitySet, exceeded_uppers,
+        };
+        use crate::ccl::infer::solver::constrain::{ConstrainCache, constrain_subtype};
+        use crate::ccl::infer_var::Telescope;
+
+        let Type::Poly(declared) = crate::ccl::lower::test_helpers::lower_type(annotation) else {
+            panic!("expected a polymorphic signature");
+        };
+        let scheme = PolyScheme::from_poly(0, declared.as_ref().clone());
+        let mut ctx = InferCtx::new(Solver::new(), Default::default(), NodeId::fresh());
+        let checkpoint = CapabilityCheckpoint::of(ctx.solver());
+        let instantiate = |ctx: &mut InferCtx| {
+            let site = NodeId::fresh();
+            let scheme_use = scheme.at_use(
+                ctx.solver(),
+                0,
+                &Telescope::empty(),
+                site.into(),
+                &[],
+                Default::default(),
+            );
+            let Type::Fun {
+                domain,
+                capabilities,
+                ..
+            } = check_instance(scheme_use, &"apply", site, ctx).unwrap()
+            else {
+                panic!("expected a function instance");
+            };
+            (domain, capabilities)
+        };
+        let (domain, result) = instantiate(&mut ctx);
+        let (other_domain, other_result) = instantiate(&mut ctx);
+        let int = Type::Base(BaseType::Int);
+        let pure = Type::fun(int.clone(), int);
+        let effectful = pure
+            .clone()
+            .with_capabilities(Capabilities::known(CapabilitySet {
+                causes: [Effect::AffectWorld].into(),
+                ..Default::default()
+            }));
+        for (callback, domain) in [(&effectful, domain), (&pure, other_domain)] {
+            constrain_subtype(ctx.solver(), callback, &domain, &mut ConstrainCache::new()).unwrap();
+        }
+        assert_eq!(
+            result.set_in(ctx.solver()).causes,
+            [Effect::AffectWorld].into()
+        );
+        assert!(other_result.set_in(ctx.solver()).causes.is_empty());
+        let exceeded = exceeded_uppers(ctx.solver(), checkpoint);
+        if rejected {
+            assert!(
+                matches!(exceeded.as_slice(), [error] if matches!(error.blame, Blame::Bound(_)))
+            );
+        } else {
+            assert!(exceeded.is_empty());
+        }
+    }
 
     #[test]
     fn an_output_barrier_preserves_a_variable_chosen_outside_its_hidden_scope() {
@@ -5808,7 +5997,7 @@ mod review_tests {
 
     /// Whether a node's slot holds the empty set rather than a capability variable.
     fn holds_empty_set(slot: &Capabilities) -> bool {
-        matches!(slot.repr(), Repr::Known(set) if set == &CapabilitySet::default())
+        slot.known_set().is_some_and(|set| set.is_empty())
     }
 
     /// A node nothing flows into holds the empty set and no capability variable: a literal under

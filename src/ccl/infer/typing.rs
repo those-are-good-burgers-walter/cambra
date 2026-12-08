@@ -35,11 +35,9 @@ pub(super) enum LetScheme {
 /// ([`Typing::close_method_calls`]).
 #[derive(Clone, Debug)]
 pub(super) enum MethodCallsEnd {
-    /// The statement is a generalized definition bound at this type. A call whose
-    /// receiver's type is still unknown is an error where the type's scheme carries the
-    /// call, since each use would select its own method; otherwise it waits with the
-    /// enclosing definition's.
-    Generalized(Type),
+    /// The statement is a generalized definition. An unresolved method whose
+    /// receiver is independent of the enclosing scope cannot wait for a use to select it.
+    Generalized,
     /// The statement binds nothing generalized, so the program after it may still settle
     /// its receivers: its calls wait with the enclosing definition's.
     Monomorphic,
@@ -160,6 +158,11 @@ pub(super) trait Typing: crate::ccl::infer_var::TelescopeWalk + Sized {
         ty.read_value_type().clone()
     }
 
+    /// Whether a collection's own type answers an implicit `Iterable::elements` call.
+    fn iterates_itself(&self, _ty: &Type) -> bool {
+        false
+    }
+
     fn prepare_place_read(
         &mut self,
         _parameter: &TypedBinding,
@@ -173,6 +176,12 @@ pub(super) trait Typing: crate::ccl::infer_var::TelescopeWalk + Sized {
 
     /// A fresh existential type variable at the current level.
     fn fresh(&mut self) -> Type;
+
+    /// The active argument for a declared ordinary type parameter. A fully typed
+    /// tree has already substituted its parameters.
+    fn type_parameter_argument(&self, _id: crate::ccl::ty::TypeParamId) -> Option<Type> {
+        None
+    }
 
     /// A fresh variable for a **part** of a function of kind `kind`, placed under the witness
     /// binders that kind may have ([`crate::ccl::InferVar::may_name_witness`]).
@@ -260,11 +269,15 @@ pub(super) trait Typing: crate::ccl::infer_var::TelescopeWalk + Sized {
     /// node-annotation predicate handling in [`emit_node`](super::emit::emit_node).
     fn type_annotation_predicates(&mut self, ty: &mut Type) -> Result<(), LocatedInferError>;
 
-    /// Run `f`, which types a refinement predicate of a written type. What the predicate requires
-    /// is required wherever the type stands, and it causes nothing
-    /// (`src/ccl/design/type-inference.md`, "Capabilities on every expression"). Check records
-    /// no capabilities.
-    fn in_written_type<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R
+    /// Apply an inferred family after typing its arguments, while its binders are open.
+    /// An abstract parameter remains a family application in the annotation.
+    fn apply_written_family(&mut self, _app: &crate::ccl::ty::FamilyApp) -> Option<Type> {
+        None
+    }
+
+    /// Check a predicate held by a type. A written predicate can require capabilities
+    /// and must cause nothing. Check records no capabilities.
+    fn in_type_predicate<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R
     where
         Self: Sized,
     {
@@ -521,7 +534,7 @@ pub(super) trait Typing: crate::ccl::infer_var::TelescopeWalk + Sized {
     /// Note a generalized definition of type `ty`, annotated `written`: a `def` whose
     /// `requires` clause is an upper bound has its inferred trait requirements checked
     /// against the clause once emission is complete. Check notes nothing.
-    fn note_definition(&mut self, _ty: &Type, _written: Option<&Type>, _definition: &Expr) {}
+    fn note_definition(&mut self, _ty: &Type, _definition: &Expr) {}
 
     /// Refuse a written clause naming a variable that is not one of the kind it takes in
     /// scope: a mutable variable for `Write` and `Read`, a feed for `Append`. Check has refused
@@ -651,18 +664,14 @@ pub(super) trait Typing: crate::ccl::infer_var::TelescopeWalk + Sized {
     /// (it never generalizes).
     fn is_generalizable(&mut self, def: &Expr) -> bool;
 
+    fn retain_definition(&mut self, _binding: &TypedBinding, _definition: &Expr) {}
+
     /// The error a generalized definition named `name` raises on its own, blamed on the
     /// `let` that binds it: its type does not resolve, whatever any use supplies
     /// (`src/ccl/design/type-inference.md`, "Checking a definition alone"). Asked where a
     /// call of it fails, so the definition's error is reported rather than the call's.
     /// Check has none to report.
     fn definition_alone_error(&mut self, name: &Name) -> Option<LocatedInferError>;
-
-    /// Note `ty`, the type the generalized binding `name` is bound at, while its
-    /// scheme is live, for a module check that reports its public members'
-    /// contracts (`docs/modules.md`, "Checking a module on its own"). Check
-    /// reports nothing.
-    fn note_scheme(&mut self, _name: &Name, _ty: &Type) {}
 
     /// After an application passes its argument to the trait function `function`: where the
     /// call's obligation now selects an instance whose functions are a group being emitted,
@@ -750,6 +759,12 @@ pub(super) trait Typing: crate::ccl::infer_var::TelescopeWalk + Sized {
         f(self)
     }
 
+    /// The rigid domain name of a newly declared channel. Re-emission can reuse
+    /// the name chosen by the call's instance while the declaration's binder is fresh.
+    fn channel_domain_name(&mut self, binding: &Name, _at: NodeId) -> Name {
+        binding.clone()
+    }
+
     /// Record the places that feed the channel `defer`: each `<<` naming it, each `<<=`
     /// defining it, and each call it is passed to, which could feed it from another. A
     /// channel fed from one place is keyed by the positions of the loops around that place.
@@ -815,6 +830,16 @@ pub(super) trait Typing: crate::ccl::infer_var::TelescopeWalk + Sized {
         annotation: &Type,
     ) -> Result<Type, LocatedInferError>;
 
+    /// Check the specialization argument against its parameter. A borrow binds the
+    /// caller's storage type so writes in the body use its domain and element type.
+    fn seed_parameter(
+        &mut self,
+        _param: &TypedBinding,
+        _ty: &mut Type,
+    ) -> Result<(), LocatedInferError> {
+        Ok(())
+    }
+
     /// Obtain the type for a binder slot that lives on a
     /// [`TypedBinding`](crate::ccl::TypedBinding) rather than an [`Expr`] (a
     /// `Case` pattern payload, a `Loop` accumulator) — a place the tree walk
@@ -840,6 +865,27 @@ pub(super) trait Typing: crate::ccl::infer_var::TelescopeWalk + Sized {
         at: &dyn Fn() -> String,
     ) -> Result<(Type, Type), LocatedInferError>;
 
+    /// [`Typing::as_function`] demanding a collection: an operand of `++`. Check destructures
+    /// as [`Typing::as_function`] does.
+    fn as_collection(
+        &mut self,
+        t: &Type,
+        at: &dyn Fn() -> String,
+    ) -> Result<(Type, Type), LocatedInferError> {
+        self.as_function(t, at)
+    }
+
+    /// The kind the operation at the current node demands of the function it applies, where
+    /// the operation decides it: a call's is `Compute`, a proven lookup's a collection's
+    /// (`src/ccl/design/type-inference.md`, "4.6 Data vs compute functions"). Check decides
+    /// none.
+    fn kind_by_use(
+        &mut self,
+        _input: Option<crate::ccl::lower::Mark>,
+    ) -> Option<crate::ccl::ty::FunKind> {
+        None
+    }
+
     /// [`Typing::as_function`] for a consumer binding `binder` to each position: the
     /// codomain is spelled at `binder`, so an element type that reads its position reads
     /// `binder`. The consumer puts `binder` in scope over the codomain.
@@ -847,19 +893,6 @@ pub(super) trait Typing: crate::ccl::infer_var::TelescopeWalk + Sized {
         &mut self,
         t: &Type,
         binder: &Name,
-        at: &dyn Fn() -> String,
-    ) -> Result<(Type, Type), LocatedInferError>;
-
-    /// Dual of [`Typing::as_function`], for a node that *provides* a function
-    /// shape rather than being consumed at one. Emit records the one-way
-    /// `domain ⇒ codomain <: t`, depositing the shape as a lower bound on the
-    /// node's own type seed (positive-position coalesce then resolves the seed
-    /// to that function). Used at `Proj`, whose `node_ty` is a fresh seed. In
-    /// Check `t` is already resolved, so it destructures exactly like
-    /// [`Typing::as_function`].
-    fn provide_function(
-        &mut self,
-        t: &Type,
         at: &dyn Fn() -> String,
     ) -> Result<(Type, Type), LocatedInferError>;
 

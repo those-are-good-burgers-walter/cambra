@@ -2155,6 +2155,86 @@ const BAG: &str = indoc! {"
             b.extract()
 "};
 
+#[test]
+fn a_loop_checks_its_operator_at_the_iterable_instances_element_type() {
+    let definition = indoc! {"
+        def total(xs):
+            sum([x * 2 for x in xs])
+    "};
+    check_scalar(
+        &format!("{BAG}\n{definition}\ntotal(Bag::new(box([1, 2]))) + total([3])"),
+        Value::Int(12),
+    );
+    check_compile_error(&format!("{definition}\ntotal([True])"), "Multipliable");
+}
+
+#[rstest]
+#[case::direct("copy")]
+#[case::forwarded("wrap")]
+fn a_returned_comprehension_gets_its_keys_from_the_selected_instance(#[case] call: &str) {
+    let definition = indoc! {"
+        def copy(xs):
+            [x for x in xs]
+    "};
+    let calls = formatdoc! {"
+        a = Bag::new(box([1, 2]))
+        b = Bag::new(box([3]))
+        sum({call}(a)) + sum({call}(b))
+    "};
+    let wrap = indoc! {"
+        def wrap(ys):
+            copy(ys)
+    "};
+    check_scalar(
+        &format!("{BAG}\n{definition}\n{wrap}\n{calls}"),
+        Value::Int(6),
+    );
+}
+
+#[test]
+fn a_returned_comprehension_keeps_the_keys_of_a_named_iterable_call() {
+    let body = indoc! {"
+        def copy(C, xs: C) requires i: Iterable(C), i::Elements <: _ |=> Int:
+            [x for x in xs]
+
+        c = 1 > 0
+        a = Bag::new(box([1, 2]) if c else box([3, 4, 5]))
+        b = Bag::new(box([5]))
+        sum(copy(a)) * 10 + sum(copy(b))
+    "};
+    check_scalar(&format!("{BAG}\n{body}"), Value::Int(35));
+}
+
+#[test]
+fn a_structural_key_projection_accepts_plain_and_boxed_collections() {
+    check_scalar(
+        indoc! {"
+            def copy(T <: _ |=> Int, xs: T):
+                [x for x in xs]
+
+            c = 1 > 0
+            sum(copy([4, 5])) + sum(copy(box([1, 2]) if c else box([3])))
+        "},
+        Value::Int(12),
+    );
+}
+
+#[test]
+fn a_generator_iterates_the_keys_of_the_selected_collection() {
+    let definition = indoc! {"
+        def doubles(xs):
+            for x in xs:
+                yield x * 2
+    "};
+    let calls = indoc! {"
+        c = 1 > 0
+        a = Bag::new(box([1, 2]) if c else box([3]))
+        b = Bag::new(box([4]))
+        sum(doubles(a)) + sum(doubles(b))
+    "};
+    check_scalar(&format!("{BAG}\n{definition}\n{calls}"), Value::Int(14));
+}
+
 /// A loop walks its source's `Elements`: an instance's `elements` for a nominal type, and the
 /// collection itself for a structural one, which the instance in scope does not answer for
 /// (`docs/chl-spec.md`, "Trait requirements").

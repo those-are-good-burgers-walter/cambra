@@ -200,7 +200,7 @@ fn compose_sum_generators(expr: &mut Expr) {
     // sum's own, or the one an unboxed source projects (`σ₁(𝑐)`).
     if !matches!(
         param.ty.peel_refinements(),
-        Type::WitnessRef(_) | Type::WitnessProjection(_)
+        Type::WitnessRef(_) | Type::CollectionProjection(_)
     ) {
         return;
     }
@@ -1217,7 +1217,7 @@ fn reads_in_collection_domain(param: &Name, ty: &Type) -> bool {
         | Type::WitnessRef(_)
         // A key type, not a collection: a domain it stands in is read through
         // `type_free_vars` in the `Fun` arm above.
-        | Type::WitnessProjection(_)
+        | Type::CollectionProjection(_)
         | Type::Param(_)
         | Type::BarrierHole(_)
         | Type::FamilyApp(_)
@@ -2165,6 +2165,7 @@ fn elim_lambda_impl(
                 },
                 user_annotation: None,
                 capabilities: crate::ccl::capabilities::Capabilities::none(),
+                input_mark: None,
                 own_capabilities: crate::ccl::capabilities::Capabilities::none(),
                 node_id: body_id,
                 site: None,

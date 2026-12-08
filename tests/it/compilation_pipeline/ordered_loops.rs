@@ -385,6 +385,32 @@ fn an_inferred_callback_contract_retains_orderable_if_required_by() {
 }
 
 #[test]
+fn an_ordering_requirement_can_depend_on_a_joined_callback() {
+    let library = indoc! {"
+        def pure(y: Int) => Int:
+            0
+        pub def each(f, xs, enabled: Bool):
+            act = f if enabled else pure
+            for x in xs:
+                act(x)
+            0
+    "};
+    let caller = indoc! {"
+        import library
+        def fail(x: Int) => Int:
+            raise x
+        try:
+            library::each(fail, [1] ++ [2], True)
+        except Int as e:
+            e
+    "};
+    super::modules::assert_refused(
+        &program(caller, &[("library", library)]),
+        "this call runs a loop in its source's position order",
+    );
+}
+
+#[test]
 fn a_written_callback_contract_states_orderable_if_required_by() {
     let code = indoc! {"
         pub def each(P, T, E <: Effect, f: (T => Int causes E), xs: P |=> T) requires only OrderableIfRequiredBy(P, E) causes E:

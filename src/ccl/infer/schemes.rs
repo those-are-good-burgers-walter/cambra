@@ -200,7 +200,7 @@ impl OperatorSchemes {
         //
         // `ε` stands under that binder in both functions, so its telescope holds it, and an
         // instantiation enters the binder its copy names into the copy's telescope
-        // (`FreshenCache::site_telescope`).
+        // (`FreshenScope::Template`).
         let elem = crate::ccl::Name::from("__box_k");
         let delta = fresh_var(solver, BODY_LEVEL);
         let epsilon = Type::Infer(crate::ccl::InferVar::fresh_in(

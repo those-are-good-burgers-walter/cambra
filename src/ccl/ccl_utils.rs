@@ -3309,7 +3309,7 @@ pub(crate) fn strip_refinements_in(vars: &mut dyn Vars, ty: &Type) -> Type {
         | Type::Undetermined(_)
         | Type::ChanDom(..)
         | Type::WitnessRef(_)
-        | Type::WitnessProjection(_)
+        | Type::CollectionProjection(_)
         | Type::Param(_)
         | Type::FamilyApp(_)
         | Type::Txn => ty.clone(),
@@ -3960,6 +3960,19 @@ impl<C: PartialEq + Clone> PredMemo<C> {
         context: &C,
         f: impl FnOnce(&mut Expr) -> bool,
     ) -> bool {
+        self.rebuild_if(refinement, context, |_| true, f)
+    }
+
+    /// Like [`Self::rebuild`], with a test on the original term before allocating a copy.
+    /// The test reads the original term without transforming it. A negative test is memoized
+    /// in the same context.
+    pub(crate) fn rebuild_if(
+        &self,
+        refinement: &mut (impl TermHolder + ?Sized),
+        context: &C,
+        needs_rebuild: impl FnOnce(&Expr) -> bool,
+        f: impl FnOnce(&mut Expr) -> bool,
+    ) -> bool {
         let (keepalive, before) = {
             let mut store = self.0.borrow_mut();
             let hit = store
@@ -3979,6 +3992,19 @@ impl<C: PartialEq + Clone> PredMemo<C> {
                 }
             }
         };
+        if !needs_rebuild(&keepalive) {
+            self.0
+                .borrow_mut()
+                .entries
+                .entry(Rc::as_ptr(&keepalive))
+                .or_default()
+                .push(Entry {
+                    rebuilt: Rc::clone(&keepalive),
+                    keepalive,
+                    context: context.clone(),
+                });
+            return false;
+        }
         // Replacing mode copies the predicate at its own ids and carries the full-traversal
         // obligation; deriving mode records the copy against the origin.
         let (pred, reported) = if self.is_replacing() {
@@ -4340,6 +4366,23 @@ mod tests {
     use super::*;
     use crate::ccl::ty::TypeKind;
     use crate::ccl::{AggregateKind, CompareKind};
+
+    #[test]
+    fn a_negative_rebuild_test_is_memoized_without_a_copy() {
+        let original = Refinement::born(crate::ccl::ty::HeldTerm::new(Expr::var("predicate")));
+        let mut first = original.clone();
+        let mut second = original.clone();
+        let memo = PredMemo::new();
+        assert!(!memo.rebuild_if(&mut first, &(), |_| false, |_| panic!("must not copy")));
+        assert!(!memo.rebuild_if(
+            &mut second,
+            &(),
+            |_| panic!("memo hit"),
+            |_| panic!("must not copy")
+        ));
+        assert!(Rc::ptr_eq(&first.predicate, &original.predicate));
+        assert!(Rc::ptr_eq(&second.predicate, &original.predicate));
+    }
 
     #[test]
     fn normalization_keeps_an_outer_element_outside_a_nested_filter() {
