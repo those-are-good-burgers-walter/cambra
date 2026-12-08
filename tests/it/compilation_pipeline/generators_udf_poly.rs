@@ -816,16 +816,18 @@ fn an_error_a_use_causes_through_another_definition_is_reported_at_the_outer_use
 // definition's, reported once at the call in its body rather than again at each use.
 #[rstest]
 #[timeout(Duration::from_secs(10))]
-fn an_error_the_enclosing_definition_causes_is_reported_in_its_body() {
-    let code = indoc! {r#"
+#[case::called("f(1)")]
+#[case::unused("1")]
+fn an_error_the_enclosing_definition_causes_is_reported_in_its_body(#[case] result: &str) {
+    let definition = indoc! {r#"
         def g(c, a):
             x = a if c else "s"
             a
         def f(b):
             g(True, 2)
-        f(1)
     "#};
-    assert_eq!(inference_error_sites(code), ["g"]);
+    let code = [definition, result].concat();
+    assert_eq!(inference_error_sites(&code), ["g"]);
 }
 
 // A use that shares another use's specialization reports that specialization's error
