@@ -3140,6 +3140,11 @@ Capture avoidance depends on the binder discipline and the substitution's scope 
 Assertions check violations instead of silently alpha-renaming arbitrary input trees. This is an
 implementation contract, not a proof that malformed substitutions cannot be represented.
 
+A replacement stands in the substitution's outer scope. Crossing a function codomain, a
+dependent tuple component, or a family body increases the distance of the replacement's
+references to enclosing type binders. References bound within the replacement keep their
+distances. A function codomain crosses a binder position even when the function is unnamed.
+
 #### Every binder is bound in one place
 
 A substitution is keyed by name and composes by name, so a name bound at two sites would be one key

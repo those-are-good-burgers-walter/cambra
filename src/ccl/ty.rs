@@ -1890,7 +1890,7 @@ impl FunBinder {
     }
 
     /// Every name the binder binds.
-    pub fn names(&self) -> impl Iterator<Item = &crate::ccl::Name> {
+    pub fn names(&self) -> impl Iterator<Item = &crate::ccl::Name> + Clone {
         let (whole, components): (Option<&crate::ccl::Name>, &[Option<crate::ccl::Name>]) =
             match self {
                 FunBinder::None => (None, &[]),

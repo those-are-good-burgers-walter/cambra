@@ -3579,10 +3579,14 @@ impl Subst {
             position, target, ..
         } = &mut e.node
         {
-            let binder = FunBinder::Whole(position.as_ref().clone());
-            target.ty = self.under_binders_ty(vars, &binder, &target.ty);
+            let names = || std::iter::once(position.as_ref());
+            target.ty = self
+                .under_type_names(names(), &target.ty)
+                .apply_type_go(vars, &target.ty);
             if let Some(annotation) = &mut target.user_annotation {
-                annotation.ty = self.under_binders_ty(vars, &binder, &annotation.ty);
+                annotation.ty = self
+                    .under_type_names(names(), &annotation.ty)
+                    .apply_type_go(vars, &annotation.ty);
             }
         }
     }
@@ -3969,25 +3973,6 @@ impl Subst {
             Type::History { function, .. } => self.rewrite_type_go(vars, function, memo),
 
             Type::Fun {
-                binder: FunBinder::None,
-                fun_kind,
-                domain,
-                codomain,
-                capabilities,
-            } => {
-                *capabilities = self.apply_capabilities(capabilities);
-                // A witness binder is a *type*-level binder, so a term substitution has
-                // no name to map here — only the kinds' type children need rewriting.
-                for w in fun_kind.witnesses_mut() {
-                    for t in w.types_mut() {
-                        self.rewrite_type_go(vars, t, memo);
-                    }
-                }
-                self.rewrite_type_go(vars, domain, memo);
-                self.rewrite_type_go(vars, codomain, memo);
-            }
-
-            Type::Fun {
                 binder,
                 fun_kind,
                 domain,
@@ -4001,15 +3986,9 @@ impl Subst {
                     }
                 }
                 self.rewrite_type_go(vars, domain, memo);
-                // Restricted to the entries that act on the codomain, as the structural mode's
-                // [`Self::under_binders_ty`] is: a range naming the binder captures only where
-                // the substitution reaches inside.
-                let restricted = binder
-                    .names()
-                    .fold(self.clone(), |s, b| s.shadow(b))
-                    .acting_on_type(codomain);
-                binder.names().for_each(|b| restricted.assert_no_capture(b));
-                restricted.rewrite_type_go(vars, codomain, memo);
+                self.under_type_names(binder.names(), codomain)
+                    .under_pi(vars, 1)
+                    .rewrite_type_go(vars, codomain, memo);
             }
 
             // The definition is rewritten once, as a held term, and the body under the binder,
@@ -4076,12 +4055,14 @@ impl Subst {
             Type::DepTuple(cs) => {
                 let mut restricted = self.clone();
                 let mut entered: Vec<Name> = Vec::new();
-                for (name, t) in cs.iter_mut() {
+                for (depth, (name, t)) in cs.iter_mut().enumerate() {
                     let acting = restricted.acting_on_type(t);
                     for b in &entered {
                         acting.assert_no_capture(b);
                     }
-                    acting.rewrite_type_go(vars, t, memo);
+                    acting
+                        .under_pi(vars, depth as u32)
+                        .rewrite_type_go(vars, t, memo);
                     if let Some(b) = name {
                         restricted = restricted.shadow(b);
                         entered.push(b.clone());
@@ -4094,15 +4075,9 @@ impl Subst {
                 for (_, t) in binders.iter_mut() {
                     self.rewrite_type_go(vars, t, memo);
                 }
-                let names: Vec<Name> = binders.iter().filter_map(|(n, _)| n.clone()).collect();
-                let restricted = names
-                    .iter()
-                    .fold(self.clone(), |s, b| s.shadow(b))
-                    .acting_on_type(body);
-                for b in &names {
-                    restricted.assert_no_capture(b);
-                }
-                restricted.rewrite_type_go(vars, body, memo);
+                self.under_type_names(binders.iter().filter_map(|(n, _)| n.as_ref()), body)
+                    .under_pi(vars, binders.len() as u32)
+                    .rewrite_type_go(vars, body, memo);
             }
             Type::Nominal(_, ts) => ts.iter_mut().for_each(|t| self.rewrite_type_go(vars, t, memo)),
             Type::Split { input, output } => {
@@ -4134,7 +4109,7 @@ impl Subst {
     /// A type binder's scope can nest inside a type binding the same name: a chain's type
     /// holds its earlier morphisms, whose types bind the name lambda elimination gave every
     /// morphism it built from one lambda. The assertion is made for the entries that act inside
-    /// the binder's scope ([`Self::under_binders_ty`], and the dependent-tuple arms), where a
+    /// the binder's scope ([`Self::under_type_names`], and the dependent-tuple arms), where a
     /// collision would capture.
     fn under_binder(&self, binder: &Name, body: &TypedExpr) -> Subst {
         let restricted = self.shadow(binder);
@@ -4530,20 +4505,6 @@ impl Subst {
             Type::ChanDom(name, lvl) => Type::ChanDom(self.place_target(name), *lvl),
 
             Type::Fun {
-                binder: FunBinder::None,
-                fun_kind,
-                domain,
-                codomain,
-                capabilities,
-            } => Type::Fun {
-                binder: FunBinder::None,
-                fun_kind: self.apply_fun_kind(vars, fun_kind),
-                domain: Box::new(self.apply_domain_go(vars, fun_kind, domain)),
-                codomain: Box::new(self.apply_type_go(vars, codomain)),
-                capabilities: self.apply_capabilities(capabilities),
-            },
-
-            Type::Fun {
                 binder,
                 fun_kind,
                 domain,
@@ -4551,7 +4512,10 @@ impl Subst {
                 capabilities,
             } => {
                 let domain = Box::new(self.apply_domain_go(vars, fun_kind, domain));
-                let under = self.under_binders_ty(vars, binder, codomain);
+                let under = self
+                    .under_type_names(binder.names(), codomain)
+                    .under_pi(vars, 1)
+                    .apply_type_go(vars, codomain);
                 Type::Fun {
                     binder: binder.clone(),
                     fun_kind: self.apply_fun_kind(vars, fun_kind),
@@ -4591,19 +4555,20 @@ impl Subst {
                 Type::OpenTuple(ts.iter().map(|t| self.apply_type_go(vars, t)).collect())
             }
             // Each component under the names of the components before it, as a codomain is under
-            // its function's binder ([`Self::under_binders_ty`]): restricted to the entries that
+            // its function's binder ([`Self::under_type_names`]): restricted to the entries that
             // act on it, so a range naming an earlier component captures only where the
             // substitution reaches inside.
             Type::DepTuple(cs) => {
                 let mut restricted = self.clone();
                 let mut entered: Vec<&Name> = Vec::new();
                 let mut out = Vec::with_capacity(cs.len());
-                for (name, t) in cs {
+                for (depth, (name, t)) in cs.iter().enumerate() {
                     let acting = restricted.acting_on_type(t);
                     for b in &entered {
                         acting.assert_no_capture(b);
                     }
-                    out.push((name.clone(), acting.apply_type_go(vars, t)));
+                    let ty = acting.under_pi(vars, depth as u32).apply_type_go(vars, t);
+                    out.push((name.clone(), ty));
                     if let Some(b) = name {
                         restricted = restricted.shadow(b);
                         entered.push(b);
@@ -4612,22 +4577,20 @@ impl Subst {
                 Type::DepTuple(out)
             }
             // The body under every binder's name, as a codomain is under its function's
-            // ([`Self::under_binders_ty`]).
+            // ([`Self::under_type_names`]).
             Type::Family { binders, body } => {
-                let names: Vec<Name> = binders.iter().filter_map(|(n, _)| n.clone()).collect();
-                let restricted = names
-                    .iter()
-                    .fold(self.clone(), |s, b| s.shadow(b))
-                    .acting_on_type(body);
-                for b in &names {
-                    restricted.assert_no_capture(b);
-                }
+                let restricted =
+                    self.under_type_names(binders.iter().filter_map(|(n, _)| n.as_ref()), body);
                 Type::Family {
                     binders: binders
                         .iter()
                         .map(|(n, t)| (n.clone(), self.apply_type_go(vars, t)))
                         .collect(),
-                    body: Box::new(restricted.apply_type_go(vars, body)),
+                    body: Box::new(
+                        restricted
+                            .under_pi(vars, binders.len() as u32)
+                            .apply_type_go(vars, body),
+                    ),
                 }
             }
             Type::Nominal(d, ts) => Type::Nominal(
@@ -4786,16 +4749,63 @@ impl Subst {
         }
     }
 
-    /// `Fun`-codomain analogue of [`under_binder`](Self::under_binder): shadow every name of
-    /// a function's `binder` in `codomain`. Capture is asserted unreachable for the same reason
-    /// (see `under_binder`).
-    fn under_binders_ty(&self, vars: &mut dyn Vars, binder: &FunBinder, codomain: &Type) -> Type {
-        let restricted = binder
-            .names()
+    /// Restrict a substitution to what it can read under the type's named binders.
+    fn under_type_names<'n>(
+        &self,
+        names: impl Iterator<Item = &'n Name> + Clone,
+        body: &Type,
+    ) -> Cow<'_, Self> {
+        if self.is_id() || names.clone().next().is_none() {
+            return Cow::Borrowed(self);
+        }
+        let restricted = names
+            .clone()
             .fold(self.clone(), |s, b| s.shadow(b))
-            .acting_on_type(codomain);
-        binder.names().for_each(|b| restricted.assert_no_capture(b));
-        restricted.apply_type_go(vars, codomain)
+            .acting_on_type(body);
+        names.for_each(|b| restricted.assert_no_capture(b));
+        Cow::Owned(restricted)
+    }
+
+    /// Carry the substitution beneath `depth` type binders. Its source names
+    /// stay named, and every external index in its replacements crosses the
+    /// new binders. An index bound inside a replacement keeps its distance.
+    fn under_pi(&self, vars: &mut dyn Vars, depth: u32) -> Cow<'_, Self> {
+        let indexed = |t: &TypedExpr| term_references_binder_within(t, u32::MAX);
+        if depth == 0
+            || !(self.binders.values().any(|mapping| match mapping {
+                Mapping::Rename(n) => n.pi_bound_index().is_some(),
+                Mapping::Discharge(t) | Mapping::Join(Some(t), _) => indexed(t),
+                Mapping::Let(t) => indexed(t),
+                Mapping::Join(None, _) => false,
+            }) || self.witness_terms().any(indexed)
+                || self
+                    .witness_types()
+                    .any(|ty| references_binder_within(ty, u32::MAX)))
+        {
+            return Cow::Borrowed(self);
+        }
+        let mut moved = self.clone();
+        for mapping in moved.binders.values_mut() {
+            if let Mapping::Rename(Name::PiBound(reference)) = mapping {
+                reference.index += depth;
+            }
+        }
+        let shift = depth.try_into().expect("binder depth fits i32");
+        let mut walk = PiWalk::new(PiMode::Shift(shift), self.ids);
+        moved.visit_discharge_slots(|slot| {
+            if indexed(slot.term()) {
+                slot.edit(|term| {
+                    walk.expr(vars, term, 0);
+                    true
+                });
+            }
+        });
+        for ty in moved.witness_types_mut() {
+            if references_binder_within(ty, u32::MAX) {
+                walk.ty(vars, ty, 0);
+            }
+        }
+        Cow::Owned(moved)
     }
 }
 
@@ -9467,6 +9477,34 @@ mod locally_nameless_tests {
             crate::ccl::symbolic::symbolic(predicate_of(&typed.ty)),
             "__elem == __elem^3"
         );
+    }
+
+    #[rstest::rstest]
+    #[case::rename(true)]
+    #[case::discharge(false)]
+    fn substitution_carries_an_external_index_past_a_type_binder(#[case] rename: bool) {
+        let solver = &mut Solver::new();
+        let free = Name::fresh("free");
+        let outer = Name::fresh("outer");
+        let external = Name::pi_bound(0, &outer);
+        let original = Type::fun(int(), refined(TypedExpr::var(free.clone()).with_ty(int())));
+        let substitution = if rename {
+            Subst::rename(free, external)
+        } else {
+            Subst::discharge(free, TypedExpr::var(external).with_ty(int()))
+        };
+
+        let assert_reaches_outer = |ty: &Type| {
+            let Type::Fun { codomain, .. } = ty else {
+                panic!("expected a function type, got {ty}")
+            };
+            assert!(is_pi_bound(predicate_of(codomain), 1));
+        };
+        let moved = substitution.apply_type_in(solver, &original);
+        assert_reaches_outer(&moved);
+        let mut rewritten = TypedExpr::var(Name::fresh("value")).with_ty(original);
+        substitution.rewrite_expr_in(solver, &mut rewritten);
+        assert_reaches_outer(&rewritten.ty);
     }
 
     #[test]
