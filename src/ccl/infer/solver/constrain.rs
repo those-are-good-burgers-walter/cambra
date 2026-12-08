@@ -4579,10 +4579,11 @@ pub(crate) fn deliver_kind_bounds(
     lower: bool,
 ) {
     let level = receiver.level(solver);
-    // A range arrives in its source's frame. The source's proxy can accept it as-is;
-    // another kind reads the proxy through its own edge and that edge's substitution.
-    if source.level(solver) <= level
-        || !Rc::ptr_eq(source.binders_owner(), receiver.binders_owner())
+    if source.level(solver) <= level {
+        return;
+    }
+    if !Rc::ptr_eq(source.binders_owner(), receiver.binders_owner())
+        && !kind_range_stays_in_scope(solver, source, receiver, lower)
     {
         return;
     }
@@ -4598,6 +4599,24 @@ pub(crate) fn deliver_kind_bounds(
         let part = extrude_kind_part(solver, &bound.other, lower, level);
         receiver.record_bound(solver, bound.with_kind(part), lower);
     }
+}
+
+/// An incidence can cross levels after lowering. Its bounds can reach the receiver
+/// directly if the edge is in the same scope and no intervening proxy carries them.
+fn kind_range_stays_in_scope(
+    solver: &Solver,
+    source: &Rc<crate::ccl::ty::FunKindVar>,
+    receiver: &crate::ccl::ty::FunKindVar,
+    lower: bool,
+) -> bool {
+    source.telescope.iter().eq(receiver.telescope.iter())
+        && source.recorded_bounds(solver, !lower).iter().any(|edge| {
+            matches!(&edge.other, FunKind::Var(k) if k.uid == receiver.uid) && edge.frame().is_id()
+        })
+        && receiver.recorded_bounds(solver, lower).iter().all(|edge| {
+            !matches!(&edge.other, FunKind::Var(k)
+                if Rc::ptr_eq(k.binders_owner(), source.binders_owner()))
+        })
 }
 
 /// A lower fact crosses to the kinds above the original and an upper fact to those below it.

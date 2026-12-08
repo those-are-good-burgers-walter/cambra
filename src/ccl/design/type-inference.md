@@ -1607,10 +1607,11 @@ collection, in generator order.
 An instance allocates every declared kind and its binders, then records the relations with
 the caller's solver. A kind edge delivers range bounds to its shallower endpoint in that
 endpoint's scope. Lowering updates the levels of all reachable kinds before delivering
-range bounds on newly crossing edges. Each edge resumes after its previously delivered
-bounds. A declaration with no initial bounds can therefore receive witness ranges after
-instantiation. Kind projection must preserve the delivery path in addition to the
-component's agreement.
+range bounds on newly crossing edges. An identity edge within the same scope delivers
+directly when the receiver has no edge to the source's proxy on that side. Each edge resumes
+after its previously delivered bounds. A declaration with no initial bounds can therefore
+receive witness ranges after instantiation. Kind projection must preserve the delivery path
+in addition to the component's agreement.
 The variable edges of a locally quantified class pinned to plain or
 compute carry kind agreement. A chain through the kinds used by the scheme preserves this
 agreement. Kind declarations that supply evidence and relations to captured kinds stay in
