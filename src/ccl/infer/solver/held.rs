@@ -46,13 +46,15 @@ pub enum HeldKey {
 }
 
 impl Held {
-    /// A solver variable's level. A run's ordering or call proof has no level.
+    /// The level of a solver variable or method call. Ordering proofs and trait instances
+    /// have no level of their own.
     pub(crate) fn level(&self, solver: &super::Solver) -> Option<crate::ccl::Level> {
         match self {
             Held::Infer(v) => Some(v.level(solver)),
             Held::FunKind(k) => Some(k.level(solver)),
             Held::Capability(c) => Some(c.level(solver)),
-            Held::Ordering(_) | Held::Obligation(_) => None,
+            Held::Ordering(_) => None,
+            Held::Obligation(o) => o.method_level(),
         }
     }
 
@@ -396,6 +398,11 @@ pub trait HeldRewriter {
 
     /// Rewrite the obligation recorded on a call. Whether the slot changed.
     fn obligation(&mut self, _slot: &mut crate::ccl::expr::CallObligation) -> bool {
+        false
+    }
+
+    /// Rewrite an expression node before walking its solver state.
+    fn expression(&mut self, _expr: &mut TypedExpr) -> bool {
         false
     }
 
@@ -833,7 +840,7 @@ impl HoldsSolverState for TypedExpr {
     /// Children first: a node's capabilities can be the union of its children's, read as they
     /// were before the rewrite replaced them.
     fn rewrite_held(&mut self, m: &mut dyn HeldRewriter) -> bool {
-        let mut changed = false;
+        let mut changed = m.expression(self);
         self.walk_children_mut(|child| changed |= child.rewrite_held(m));
         self.walk_type_slots_mut(|ty| changed |= ty.rewrite_held(m));
         changed |= self.capabilities.rewrite_held(m);

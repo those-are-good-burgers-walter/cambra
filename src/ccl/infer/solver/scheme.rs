@@ -2812,10 +2812,9 @@ fn freshen_handle<K: HeldKind + Clone>(
         .clone()
 }
 
-/// Whether freshening copies `held`: a solver variable is copied where its level is above the
-/// cutoff, and an ordering requirement or an obligation, which has no level, wherever freshening
-/// reaches it. A funkind variable lowering minted is the program's, not a run's: it stands at
-/// level 0, so a copy keeps it.
+/// Keep the enclosing scope's variables and method calls. An ordering proof or trait instance
+/// has no level and is copied wherever freshening reaches it. A funkind variable lowering
+/// minted stands at level 0, so a copy keeps it.
 fn held_above(solver: &Solver, lim: Level, held: &Held) -> bool {
     held.level(solver).is_none_or(|level| level > lim)
 }

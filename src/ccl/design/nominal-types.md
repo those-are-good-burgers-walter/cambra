@@ -341,8 +341,9 @@ uses settle it, though no type of the scheme names it, as an element of `i::Elem
 `forall (k: K) (i: Iterable(V(k)))`, whose holes stand in the member family's bound. Any other call
 the scheme does not carry waits with the enclosing definition's calls, at that definition's level
 and telescope, and its function's variable gets a variable of that level below it
-(`TraitObligation::pass_method_call`). The selected method's type
-flows into that variable, which no use of the definition copies, so it reaches every use's copy. A
+(`TraitObligation::pass_method_call`). A term held by that scheme retains the enclosing call while
+it waits. A term with a selected call names the selected function at the type checked at the call.
+The selected method's type flows into the enclosing variable shared by the definition's uses. A
 monomorphic definition's waiting calls wait with the enclosing one's, a failed statement's report
 nothing, and the program's own are refused once emission ends.
 

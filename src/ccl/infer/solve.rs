@@ -2889,8 +2889,34 @@ fn coalesce_node(solver: &mut Solver, expr: &mut Expr, level: Level, ctx: &mut C
     ctx.current_node = prev;
 }
 
-/// The body of [`coalesce_node`]; see the wrapper for the per-error blame
-/// bookkeeping it is wrapped in.
+/// Replace a selected method with its target, preserving the call's node identity.
+/// Return the selected function's checked type.
+pub(super) fn replace_selected_method(expr: &mut Expr) -> Option<Type> {
+    let TypedExprNode::Method {
+        candidates,
+        obligation,
+        ..
+    } = &mut expr.node
+    else {
+        return None;
+    };
+    let call = obligation.get()?;
+    let Answer::Instance(selected) = call.answer() else {
+        return None;
+    };
+    let [InstanceHead::Nominal(decl)] = selected.heads() else {
+        unreachable!("a method's row is headed by the type declaring it")
+    };
+    let at = candidates
+        .iter()
+        .position(|c| c.decl == *decl)
+        .expect("a deferred call keeps the candidate it reaches for each row it can select");
+    let ty = call.method_function();
+    expr.node = candidates.swap_remove(at).function.node;
+    Some(ty)
+}
+
+/// The body of [`coalesce_node`]. The wrapper records error attribution.
 fn coalesce_node_inner(solver: &mut Solver, expr: &mut Expr, level: Level, ctx: &mut CoalesceCtx) {
     let expr_id = expr.node_id();
     if ctx.pass == Pass::Stamp && ctx.plan.stopped.contains(&expr_id) {
@@ -2930,26 +2956,13 @@ fn coalesce_node_inner(solver: &mut Solver, expr: &mut Expr, level: Level, ctx: 
     // selected, before anything reads the node, as one resolved where it stands already is
     // (`src/ccl/design/nominal-types.md`, "Method calls"). Every one is selected: emission
     // refuses one its definition leaves open, and coalescing follows no error.
-    if let TypedExprNode::Method {
-        candidates,
-        obligation,
-        ..
-    } = &mut expr.node
-        && let Some(call) = obligation.get()
-        && rewrites
+    if rewrites
+        && matches!(&expr.node, TypedExprNode::Method { obligation, .. } if obligation.get().is_some())
     {
-        let Answer::Instance(selected) = call.answer() else {
+        expr.ty = replace_selected_method(expr).unwrap_or_else(|| {
+            let call = expr.node.call_obligation().and_then(CallObligation::get);
             panic!("emission refuses a method call nothing resolves, got {call:?}")
-        };
-        let [InstanceHead::Nominal(decl)] = selected.heads() else {
-            unreachable!("a method's row is headed by the type declaring it")
-        };
-        let at = candidates
-            .iter()
-            .position(|c| c.decl == *decl)
-            .expect("a deferred call keeps the candidate it reaches for each row it can select");
-        expr.ty = call.method_function();
-        expr.node = candidates.swap_remove(at).function.node;
+        });
     }
     // Specialization stamps the resolved type itself; skip the generic tail.
     // Shadow markers prevent lookup through a same-named inner binder.

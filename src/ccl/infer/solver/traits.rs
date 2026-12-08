@@ -3119,6 +3119,12 @@ impl TraitObligation {
         })
     }
 
+    /// The scope that will select and instantiate the method, including a call passed out
+    /// of its definition by [`Self::pass_method_call`].
+    pub(super) fn method_level(&self) -> Option<crate::ccl::Level> {
+        self.method.as_ref().map(|method| method.call.at.borrow().0)
+    }
+
     /// The type standing at each operand and argument position, `None` where none is yet.
     pub(crate) fn operands(&self) -> Vec<Option<Type>> {
         self.operands.borrow().clone()

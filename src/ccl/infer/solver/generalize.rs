@@ -3938,12 +3938,21 @@ impl HeldRewriter for Project<'_> {
 
     fn obligation(&mut self, slot: &mut crate::ccl::expr::CallObligation) -> bool {
         let Some(o) = slot.get() else { return false };
+        if o.method_level().is_some_and(|level| level <= self.cutoff) {
+            // The enclosing scope selects this method for the captured receiver.
+            return false;
+        }
         let index = self
             .proof_indices
             .get(&o.uid)
             .expect("a call in a scheme's type must name its premise");
         *slot = crate::ccl::expr::CallObligation::Premise(*index);
         true
+    }
+
+    fn expression(&mut self, expr: &mut crate::ccl::Expr) -> bool {
+        // Project the type already checked at this call. Its target is now known.
+        super::super::solve::replace_selected_method(expr).is_some()
     }
 
     fn held_term(&mut self, held: &mut dyn crate::ccl::ty::TermHolder) -> bool {
