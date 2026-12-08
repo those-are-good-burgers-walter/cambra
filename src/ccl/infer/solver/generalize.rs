@@ -2338,7 +2338,7 @@ fn project_result_bound(
         .copying(Ids::Fresh)
         .apply_type_in(solver, &producer);
         let next = TypeLet::rewrap(&lets, next);
-        if !crate::ccl::ty::witness_references(&next).is_empty()
+        if crate::ccl::ty::has_free_witness_ref(&next, &[])
             || !crate::ccl::subst::type_free_vars(&next)
                 .iter()
                 .all(|name| definition.contains(name) || binder.binds(name))
@@ -2436,7 +2436,7 @@ fn project_unscoped_body_bounds(
             || !declaration.lower.is_empty()
             || !declaration.upper.is_empty()
             || !binding.indices.is_empty()
-            || !crate::ccl::ty::witness_references(bound).is_empty()
+            || crate::ccl::ty::has_free_witness_ref(bound, &[])
             || !crate::ccl::subst::type_free_vars(bound)
                 .iter()
                 .all(|name| definition.contains(name))

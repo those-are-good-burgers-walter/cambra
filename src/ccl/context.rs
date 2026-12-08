@@ -4081,6 +4081,26 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_sum_is_the_result_of_a_boxed_literal() {
+        let poly = infer_definition_scheme(
+            indoc::indoc! {"
+                pub def f(p: Int):
+                    box([1, 2, 3])
+            "},
+            "f",
+        );
+        let Type::Fun { codomain, .. } = &poly.body else {
+            panic!("expected a function");
+        };
+        let witnesses = codomain.sum_binders();
+        let [witness] = witnesses.as_slice() else {
+            panic!("expected a boxed result, got {codomain:?}");
+        };
+        assert_eq!(witness.sole_candidate(), Some(Type::UIntRange(3)));
+        assert!(!crate::ccl::ty::has_free_witness_ref(codomain, &[]));
+    }
+
+    #[test]
     fn a_boxed_result_contract_prints_its_substitutions() {
         let (program, checked, mut contracts) = infer_module_contracts(indoc::indoc! {r#"
             c: Bool = True
