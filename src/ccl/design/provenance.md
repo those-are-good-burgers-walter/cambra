@@ -899,15 +899,11 @@ to source spans even when `compile_to` does not capture provenance rows.
 A module's check also runs inference under a derivation session. The check resolves errors
 against its tree before inference, which holds none of the nodes that inference mints.
 
-`fold_derivation(log, base, via)` processes closing order. It looks up an input in `base` first,
-then in the projection already built by this fold. A mint copies its named input's spans and
-uses the recording's nature and label with the supplied phase. A copy mirrors its origin's
-complete attribution. If neither lookup finds the named input or origin, the step adds no
-entries; there is no leak result from this fold.
-
-Dependencies must therefore be available in the base projection or from an earlier log step.
-An inner recording closes before its enclosing recording, so the latter can use the former's
-products. This is not the table fold's insertion-order-independent algorithm.
+`fold_derivation(log, base, via)` looks up an input in `base` first, then in the projection it
+has built. A mint copies its named input's spans and uses the recording's nature and label with
+the supplied phase. A copy mirrors its origin's complete attribution. When an inner recording
+closes before the enclosing recording that produced its input, its products wait for that
+input's attribution. Entries whose inputs never resolve contribute no source projection.
 
 Recordings under a derivation session must not add extra consumed IDs or blame.
 `log_derivation` debug-asserts that restriction because the derivation fold attributes births

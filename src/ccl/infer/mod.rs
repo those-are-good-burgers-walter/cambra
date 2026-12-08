@@ -1994,7 +1994,13 @@ fn attempt_run(
     sub_ctx.name_other_feed_places(&mut errors);
     // The mutability rules on resolved types read the tree coalesce left, which is
     // whole past a node coalesce failed at, and each definition it checked alone.
-    errors.extend(check_places(expr, &checked_alone).err().unwrap_or_default());
+    errors.extend(
+        sub_ctx
+            .solver
+            .read(|solver| check_places_in(solver, expr, &checked_alone))
+            .err()
+            .unwrap_or_default(),
+    );
     if !errors.is_empty() {
         return Err(failed(errors));
     }

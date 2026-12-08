@@ -1126,10 +1126,7 @@ impl Capabilities {
             Repr::Clause(clause) if clause.is_materialized() => &clause.set,
             _ => return false,
         };
-        set.requires
-            .iter()
-            .any(|r| r.requirement().terms.contains(name))
-            || set.causes.iter().any(|e| e.variable() == Some(name))
+        set.names_place(name)
     }
 
     /// This with each variable its requirements and effects name mapped by `map`: renamed where
@@ -1389,6 +1386,14 @@ pub struct CapabilitySet {
 }
 
 impl CapabilitySet {
+    /// Whether a requirement or effect applies to this place.
+    pub(crate) fn names_place(&self, name: &Name) -> bool {
+        self.requires
+            .iter()
+            .any(|r| r.requirement().terms.contains(name))
+            || self.causes.iter().any(|e| e.variable() == Some(name))
+    }
+
     /// The clauses in storage order, without copying their operands or exclusions.
     pub(crate) fn item_refs(&self) -> impl Iterator<Item = CapabilityRef<'_>> {
         self.requires

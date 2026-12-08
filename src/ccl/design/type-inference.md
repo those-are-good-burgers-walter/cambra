@@ -296,7 +296,9 @@ The entry points are `infer` in `infer/api.rs` and `run` in `infer/mod.rs`. Thei
    materialization, while generalized definitions and their variables remain available for blame.
 3. Run `coalesce_pass`, including binder-slot resolution and specialization.
 4. Check writable-reference discipline and [reference lifetimes](mutability.md#feed-is-a-ccl-type)
-   on the specialized tree, before inlining erases parameter boundaries.
+   on the specialized tree, before inlining erases parameter boundaries. If coalescing failed,
+   these checks read the kind and capability variables still in the partial tree through the
+   same solver.
 5. In debug builds, check term-variable scope validity and the absence of free witnesses.
 6. On success, clear expression and binder annotations. On failure, retain
    them for diagnostics.

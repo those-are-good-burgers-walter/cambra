@@ -3783,6 +3783,16 @@ fn has_pre_channelize_artifacts(expr: &Expr) -> bool {
 /// places declared outside it. Every binder is bound at one site, so one map from each name to
 /// its place's kind serves every tree.
 pub fn check_places(expr: &Expr, checked_alone: &[Expr]) -> Result<(), Vec<LocatedInferError>> {
+    check_places_in(&mut Closed::default(), expr, checked_alone)
+}
+
+// A failed coalesce still leaves a partial tree for placement diagnostics. Resolve any
+// kind and capability variables that remain through the run that owns them.
+pub(super) fn check_places_in(
+    vars: &mut dyn Vars,
+    expr: &Expr,
+    checked_alone: &[Expr],
+) -> Result<(), Vec<LocatedInferError>> {
     fn collect_places(expr: &Expr, places: &mut HashMap<Name, crate::ccl::place::PlaceKind>) {
         expr.walk_binders(|binding| {
             if let Some(place) = binding.ty.as_place() {
@@ -3801,8 +3811,8 @@ pub fn check_places(expr: &Expr, checked_alone: &[Expr]) -> Result<(), Vec<Locat
         debug_assert_no_mut_var_let(tree);
         let mut found = Vec::new();
         check_places_go(tree, false, &mut found);
-        exclusive_borrows(tree, &places, &mut found);
-        captured_induction_writes(tree, &places, &mut found);
+        exclusive_borrows(vars, tree, &places, &mut found);
+        captured_induction_writes(vars, tree, &places, &mut found);
         // A function returning a mutable variable carries it at the lambda, its binding and
         // each use, so a nested `Mut` is reported once per value.
         let (nested, found): (Vec<_>, Vec<_>) = found.into_iter().partition(|e| {
@@ -4025,13 +4035,16 @@ fn check_places_go(expr: &Expr, argument: bool, errors: &mut Vec<LocatedInferErr
 
 /// A compute function's latent capabilities. A collection's capabilities record what ran when
 /// it was built, rather than an access its value can perform during a later call.
-fn function_capabilities(ty: &Type) -> Option<&crate::ccl::capabilities::Capabilities> {
+fn function_capabilities<'t>(
+    vars: &dyn Vars,
+    ty: &'t Type,
+) -> Option<&'t crate::ccl::capabilities::Capabilities> {
     match ty.former() {
         Type::Fun {
             fun_kind,
             capabilities,
             ..
-        } if !fun_kind.resolved().is_data() => Some(capabilities),
+        } if !fun_kind.resolved_in(vars).is_data() => Some(capabilities),
         _ => None,
     }
 }
@@ -4040,13 +4053,14 @@ fn function_capabilities(ty: &Type) -> Option<&crate::ccl::capabilities::Capabil
 /// whether declared or borrowed, cannot be written through such a capture. Transactional and
 /// deferred places permit captured writes (`docs/chl-spec.md`, "Places and values").
 fn captured_induction_writes(
+    vars: &mut dyn Vars,
     expr: &Expr,
     places: &HashMap<Name, crate::ccl::place::PlaceKind>,
     errors: &mut Vec<LocatedInferError>,
 ) {
     if matches!(expr.node, TypedExprNode::Lambda { .. })
-        && let Some(capabilities) = function_capabilities(&expr.ty)
-        && let Some(name) = capabilities.set().items().find_map(|capability| {
+        && let Some(capabilities) = function_capabilities(vars, &expr.ty)
+        && let Some(name) = capabilities.set_in(vars).items().find_map(|capability| {
             let crate::ccl::capabilities::Capability::Causes(effect) = capability else {
                 return None;
             };
@@ -4065,7 +4079,7 @@ fn captured_induction_writes(
             expr.node_id(),
         ));
     }
-    expr.walk_children(|child| captured_induction_writes(child, places, errors));
+    expr.walk_children(|child| captured_induction_writes(vars, child, places, errors));
 }
 
 /// Check each call's exclusive borrows on the resolved tree: a mutable variable, induction or
@@ -4073,6 +4087,7 @@ fn captured_induction_writes(
 /// argument functions (`docs/chl-spec.md`, "Places and values"). A feed's borrows are shared:
 /// contributions need no order.
 fn exclusive_borrows(
+    vars: &mut dyn Vars,
     expr: &Expr,
     places: &HashMap<Name, crate::ccl::place::PlaceKind>,
     errors: &mut Vec<LocatedInferError>,
@@ -4087,16 +4102,16 @@ fn exclusive_borrows(
         }
     }
     /// The variables the functions nested in `ty` require or cause something of.
-    fn reached(ty: &Type, out: &mut Vec<Name>) {
-        if let Some(capabilities) = function_capabilities(ty) {
+    fn reached(vars: &mut dyn Vars, ty: &Type, out: &mut Vec<Name>) {
+        if let Some(capabilities) = function_capabilities(vars, ty) {
             out.extend(
                 capabilities
-                    .set()
+                    .set_in(vars)
                     .items()
                     .filter_map(|c| c.variable().cloned()),
             );
         }
-        ty.walk_children(|t| reached(t, out));
+        ty.walk_children(|t| reached(vars, t, out));
     }
     if let TypedExprNode::Apply { function, argument } = &expr.node {
         let parts = parts(argument);
@@ -4122,25 +4137,28 @@ fn exclusive_borrows(
                 }
             }
         }
-        if let Some(capabilities) = function_capabilities(&function.ty) {
-            for name in &borrowed {
-                if capabilities.names(name) {
+        if !borrowed.is_empty() {
+            if let Some(capabilities) = function_capabilities(vars, &function.ty) {
+                let capabilities = capabilities.set_in(vars);
+                for name in &borrowed {
+                    if capabilities.names_place(name) {
+                        twice(name);
+                    }
+                }
+            }
+            for part in parts
+                .iter()
+                .filter(|p| !matches!(p.node, TypedExprNode::Borrow(_)))
+            {
+                let mut names = Vec::new();
+                reached(vars, &part.ty, &mut names);
+                if let Some(name) = borrowed.iter().find(|b| names.contains(b)) {
                     twice(name);
                 }
             }
         }
-        for part in parts
-            .iter()
-            .filter(|p| !matches!(p.node, TypedExprNode::Borrow(_)))
-        {
-            let mut names = Vec::new();
-            reached(&part.ty, &mut names);
-            if let Some(name) = borrowed.iter().find(|b| names.contains(b)) {
-                twice(name);
-            }
-        }
     }
-    expr.walk_children(|c| exclusive_borrows(c, places, errors));
+    expr.walk_children(|c| exclusive_borrows(vars, c, places, errors));
 }
 
 // ---------------------------------------------------------------------------
