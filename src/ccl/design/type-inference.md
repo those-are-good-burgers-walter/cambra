@@ -1505,6 +1505,10 @@ eliminated variable's subtype premises then constrain the representative at the 
 The representative's index types must remain expressible after the replacement. A refinement's
 suspension retains its defining equality when a proxy joins the same variable class. The equality
 selects the suspension's source, and the class keeps its other subtype bounds.
+A view still needed by a premise follows its defining equalities to the lexical source before
+projecting the view. The source family is applied at the view's indices, where the refinement
+binds its element. Each retained premise is read in its own scope. A reflexive comparison
+disappears before it needs a premise scope.
 When a function result has a single source and no independent demand, its type can take that
 source directly. A compute codomain read only as the result can take the input variable as its
 lower witness when the comparison needs no substitution on the input. A type inside the source can be

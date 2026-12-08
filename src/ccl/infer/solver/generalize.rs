@@ -1934,42 +1934,42 @@ pub(super) fn generalize(
         // The graph carries the edges once in each incident variable; both
         // directions and delegated incoming adjacency state the same relation.
         for bound in subtype_bounds(project.solver, bounds.lower()) {
-            poly.subtypes.push(
+            poly.subtypes.extend(
                 project
                     .subtype(
                         (&bound.ty, &bound.ty_subst),
                         (&owner, &bound.self_subst),
                         None,
                     )
-                    .at((bound.origin, None)),
+                    .map(|premise| premise.at((bound.origin, None))),
             );
         }
         for bound in subtype_bounds(project.solver, bounds.upper()) {
-            poly.subtypes.push(
+            poly.subtypes.extend(
                 project
                     .subtype(
                         (&owner, &bound.self_subst),
                         (&bound.ty, &bound.ty_subst),
                         None,
                     )
-                    .at((None, bound.origin)),
+                    .map(|premise| premise.at((None, bound.origin))),
             );
         }
         for below in bounds.incoming_variables() {
             let lower = project.ty(&Type::Infer(Rc::clone(below)));
             let upper = project.ty(&owner);
-            poly.subtypes.push(project.relation(lower, upper));
+            poly.subtypes.extend(project.relation(lower, upper));
         }
         for guarded in &bounds.guarded_upper {
             let bound = &guarded.bound;
-            poly.subtypes.push(
+            poly.subtypes.extend(
                 project
                     .subtype(
                         (&owner, &bound.self_subst),
                         (&bound.ty, &bound.ty_subst),
                         Some(&guarded.guard),
                     )
-                    .at((None, bound.origin)),
+                    .map(|premise| premise.at((None, bound.origin))),
             );
         }
         for kind in &bounds.type_kinds {
@@ -3540,6 +3540,43 @@ impl Project<'_> {
         formal
     }
 
+    /// Recover the lexical source of a variable read under a stored refinement.
+    /// Its element index scopes an occurrence of the source family. Any constraints
+    /// on that occurrence are still projected under their original frames.
+    fn element_source(&mut self, original: &Rc<InferVar>) -> Option<Replacement> {
+        let mut variable = Rc::clone(original);
+        let mut into = Subst::id();
+        while scheme_indices(&variable, self.definition, self.omitted_indices)
+            .any(|name| name.elem_index().is_some())
+        {
+            let (source, step) = element_view(self.solver, &variable)?;
+            if source.level(self.solver) <= self.cutoff || self.placing.contains(&source.uid) {
+                return None;
+            }
+            into = Subst::then_in(self.solver, &step, &into, &source.telescope);
+            variable = source;
+        }
+        (variable.uid != original.uid
+            && self.reduction.can_place(
+                self.solver,
+                self.cutoff,
+                self.definition,
+                original.uid,
+                &variable,
+            ))
+        .then_some(Replacement { variable, into })
+    }
+
+    fn at_source(&mut self, replacement: Replacement) -> Type {
+        let ty = self.variable(&replacement.variable);
+        let mut into = replacement
+            .into
+            .omit_let_binders(self.omitted_indices)
+            .into_owned();
+        into.rewrite_held_payloads(self);
+        into.apply_type_in(self.solver, &ty)
+    }
+
     fn variable(&mut self, variable: &Rc<InferVar>) -> Type {
         if let Some(ty) = self.reduction.term_type_witnesses.get(&variable.uid) {
             return ty.clone();
@@ -3548,13 +3585,7 @@ impl Project<'_> {
             return value.clone();
         }
         if let Some(replacement) = self.reduction.representatives.get(&variable.uid).cloned() {
-            let ty = self.variable(&replacement.variable);
-            let mut into = replacement
-                .into
-                .omit_let_binders(self.omitted_indices)
-                .into_owned();
-            into.rewrite_held_payloads(self);
-            return into.apply_type_in(self.solver, &ty);
+            return self.at_source(replacement);
         }
         assert!(
             self.placing.insert(variable.uid),
@@ -3562,6 +3593,12 @@ impl Project<'_> {
             variable.uid,
             variable.telescope,
         );
+        if let Some(source) = self.element_source(variable) {
+            let value = self.at_source(source);
+            self.placing.remove(&variable.uid);
+            self.values.insert(variable.uid, value.clone());
+            return value;
+        }
         let scope: Vec<_> = scheme_indices(variable, self.definition, self.omitted_indices)
             .filter(|n| {
                 // A variable standing for a binder's type cannot be indexed by a
@@ -3642,7 +3679,7 @@ impl Project<'_> {
         (lower, lower_frame): (&Type, &Subst),
         (upper, upper_frame): (&Type, &Subst),
         guard: Option<&Type>,
-    ) -> SubtypeRequirement {
+    ) -> Option<SubtypeRequirement> {
         // A barrier's lower bounds name its private binders. Keep their names in the
         // premise's context so re-emission checks against the same scope.
         let barrier = [lower, upper]
@@ -3711,7 +3748,7 @@ impl Project<'_> {
             upper: upper_frame,
             guard,
         }));
-        relation
+        Some(relation)
     }
 
     fn explicit_keys(&self, ty: &Type, frame: &mut Subst) -> Option<Type> {
@@ -3776,7 +3813,12 @@ impl Project<'_> {
         ordered
     }
 
-    fn relation(&mut self, lower: Type, upper: Type) -> SubtypeRequirement {
+    fn relation(&mut self, lower: Type, upper: Type) -> Option<SubtypeRequirement> {
+        // A reflexive comparison needs no premise. In particular, the defining equality
+        // of a refinement view can name an element scoped only by that refinement.
+        if lower == upper {
+            return None;
+        }
         // Both endpoints read the same local binders in the premise's scope.
         let binders = self.scope([&lower, &upper]);
         let mut relation = SubtypeRequirement::new(lower, upper);
@@ -3788,7 +3830,7 @@ impl Project<'_> {
                 guard: None,
             }));
         }
-        relation
+        Some(relation)
     }
 }
 
