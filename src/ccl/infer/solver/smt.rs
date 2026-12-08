@@ -16,8 +16,7 @@
 //! constructor.
 //!
 //! The fragment is over **surface-syntax** predicate shapes: a variable, a field
-//! read, a literal, a unary or a binary operator, and the `Int`/`UInt` equality
-//! `(𝑎, 𝑏) ▷ int_eq_uint` ([`Encode::expr`]). `lambda_elim`
+//! read, a literal, and a unary or a binary operator ([`Encode::expr`]). `lambda_elim`
 //! rewrites every predicate point-free — `__elem == 1` becomes
 //! `__elem ▷ ((id, 1 ▷ const) ▷ zip ≫ eq)` — so no predicate at or after that pass
 //! is encodable, and every check from there on decides its deficits structurally.
@@ -32,7 +31,7 @@
 //!   alone states that each value has exactly one constructor. `𝑜 ▷ ctor_is(N::c)` encodes as
 //!   `𝑜.#tag == 𝑖`, for `𝑖` the position of `c`.
 //! - `𝑜.c`, the payload `c` took, at the payload's own type: `𝑜 ▷ ctor_payload(N::c)`. A record
-//!   payload, a nested nominal value or a `UInt` payload is then a path like any other.
+//!   payload or a nested nominal value is then a path like any other.
 //!
 //! What the payload's type states holds only of a value `c` built. Every assumption the types
 //! along a path through `𝑜.c` carry, and the sort constraint of a constant on it, is assumed
@@ -51,7 +50,7 @@
 //! violating an rhs one. Every other outcome is an [`SmtError`] naming what
 //! happened — a query outside the fragment (a base that is neither a scalar nor a
 //! product, floor division, a product of two unknowns, a predicate mentioning an
-//! application that is neither a projection nor `int_eq_uint`), a solver that will not start or breaks
+//! application that is not a projection), a solver that will not start or breaks
 //! mid-query, an `unknown`. An `Err` is not a mismatch: nothing decided the
 //! entailment.
 
@@ -138,8 +137,6 @@ impl std::fmt::Display for SmtError {
 pub enum Sort {
     Bool,
     Int,
-    /// Represented as `Int` where `0 <= _ <= u64::MAX`.
-    UInt,
     /// Represented as `Int` where `_ >= 0 && _ < n`.
     UIntRange(u64),
     /// A sort reached by the solver's own spelling for it, carrying no constraint
@@ -157,13 +154,13 @@ pub enum Sort {
 impl Sort {
     /// Declare a constant of the given sort, and assert any relevant
     /// constraint (such as that the constant is `>= 0`, for a
-    /// `UInt`).
+    /// range).
     fn declare(self, sym: String, constrained: bool, ctx: &mut Context) -> Result<(), SmtError> {
         let sym_atom = ctx.atom(sym.clone());
         let constraint = self.membership(sym_atom, ctx).filter(|_| constrained);
         let sort_atom = match self {
             Self::Bool => ctx.bool_sort(),
-            Self::Int | Self::UInt | Self::UIntRange(_) => ctx.int_sort(),
+            Self::Int | Self::UIntRange(_) => ctx.int_sort(),
             Self::Named(s) | Self::Uninterpreted(s) => ctx.atom(s),
         };
         ctx.declare_const(sym, sort_atom)
@@ -180,7 +177,6 @@ impl Sort {
         let non_neg = ctx.gte(x, ctx.numeral(0));
         match self {
             Self::Bool | Self::Int | Self::Named(_) | Self::Uninterpreted(_) => None,
-            Self::UInt => Some(ctx.and(non_neg, ctx.lte(x, ctx.numeral(u64::MAX)))),
             Self::UIntRange(n) => Some(ctx.and(non_neg, ctx.lt(x, ctx.numeral(*n)))),
         }
     }
@@ -718,8 +714,8 @@ pub fn smt_sub_guarded(
 /// The subject is declared at `base`'s sort, so `base` is what the antecedent assumes of
 /// it; `target`'s sort constraint ([`Sort::membership`]) is what the goal demands. Both
 /// encode at one SMT sort, so a `target` whose sort differs from `base`'s in its SMT sort
-/// is an [`SmtError::Encoding`]. `{UInt | 𝑝} <: 0..𝑛` is the query this answers: the
-/// subject is a `UInt` assumed to satisfy `𝑝` and demanded to be below `𝑛`.
+/// is an [`SmtError::Encoding`]. `{Int | 𝑝} <: 0..𝑛` is the query this answers: the
+/// subject is an `Int` assumed to satisfy `𝑝` and demanded to be in `0..𝑛`.
 pub fn smt_sub_at(
     solver: &mut Solver,
     base: &Type,
@@ -865,7 +861,7 @@ impl SmtSort {
     fn of(sort: &Sort) -> Self {
         match sort {
             Sort::Bool => SmtSort::Bool,
-            Sort::Int | Sort::UInt | Sort::UIntRange(_) => SmtSort::Int,
+            Sort::Int | Sort::UIntRange(_) => SmtSort::Int,
             Sort::Named(name) => SmtSort::Named(name.clone()),
             Sort::Uninterpreted(name) => SmtSort::Uninterpreted(name.clone()),
         }
@@ -987,7 +983,7 @@ impl<'a> Encode<'a> {
                 message,
             }
         };
-        let integral = |sort: &Sort| matches!(sort, Sort::Int | Sort::UInt | Sort::UIntRange(_));
+        let integral = |sort: &Sort| matches!(sort, Sort::Int | Sort::UIntRange(_));
         match (self.sort(self.base), self.sort(target)) {
             (Some(from), Some(to)) if integral(&from) && integral(&to) => {
                 let subject = self.vars[&Path::subject()];
@@ -1212,12 +1208,10 @@ impl<'a> Encode<'a> {
     /// The SMT sort a Cambra type is encoded at, or `None` outside the fragment.
     ///
     /// The sort a name is declared at carries the constraint pinning it to the
-    /// Cambra type. [`Sort::declare`] asserts the lower and upper bounds for `UInt` and
-    /// `UIntRange`.
+    /// Cambra type. [`Sort::declare`] asserts the lower and upper bounds for `UIntRange`.
     fn sort(&self, ty: &Type) -> Option<Sort> {
         match ty.peel_refinements() {
             Type::Base(BaseType::Int) => Some(Sort::Int),
-            Type::Base(BaseType::UInt) => Some(Sort::UInt),
             Type::UIntRange(n) => Some(Sort::UIntRange(*n)),
             Type::Base(BaseType::Bool) => Some(Sort::Bool),
             Type::Base(BaseType::String) => Some(Sort::Named("String".to_string())),
@@ -1264,20 +1258,6 @@ impl<'a> Encode<'a> {
                 } else {
                     self.ctx.false_()
                 }),
-                // Both operands are SMT `Int`s, so the relation between an `Int` and a `UInt`
-                // is the solver's `=`.
-                TypedExprNode::Apply { function, argument }
-                    if matches!(function.node, TypedExprNode::Builtin(Builtin::IntEqUint)) =>
-                {
-                    let TypedExprNode::Tuple(operands) = &argument.node else {
-                        return Err(unencodable(e));
-                    };
-                    let [int, uint] = operands.as_slice() else {
-                        return Err(unencodable(e));
-                    };
-                    let (int, uint) = (self.expr(solver, int)?, self.expr(solver, uint)?);
-                    Ok(self.ctx.eq(int, uint))
-                }
                 // Which constructor built a nominal value: its tag ("Nominal values").
                 TypedExprNode::Apply { function, argument }
                     if matches!(function.node, TypedExprNode::Builtin(Builtin::CtorIs(_))) =>
@@ -2419,37 +2399,21 @@ mod tests {
         );
     }
 
-    /// `{UInt | __elem == 1} <: 0..3` holds and `{UInt | __elem == 3} <: 0..3` does not: the
-    /// target's bound joins the goal, and an rhs with no refinement still asks it.
+    /// `{Int | __elem == 1} <: 0..3` holds, and `{Int | __elem == 3} <: 0..3` and
+    /// `{Int | __elem == -1} <: 0..3` do not: both of the target's bounds join the goal, and an
+    /// rhs with no refinement still asks them.
     #[test]
     fn a_target_range_bounds_the_subject() {
         let solver = &mut Solver::new();
-        let uint = Type::Base(BaseType::UInt);
+        let int = Type::Base(BaseType::Int);
         let range = Type::UIntRange(3);
         let eq = |n| [elem_cmp(CompareKind::Equals, lit(n))];
-        assert!(smt_sub_at(solver, &uint, &range, &eq(1), &[], &NoScope).unwrap());
-        assert!(!smt_sub_at(solver, &uint, &range, &eq(3), &[], &NoScope).unwrap());
+        assert!(smt_sub_at(solver, &int, &range, &eq(1), &[], &NoScope).unwrap());
+        assert!(!smt_sub_at(solver, &int, &range, &eq(3), &[], &NoScope).unwrap());
+        assert!(!smt_sub_at(solver, &int, &range, &eq(-1), &[], &NoScope).unwrap());
         assert!(
-            !smt_sub_at(solver, &uint, &range, &eq(1), &eq(2), &NoScope).unwrap(),
+            !smt_sub_at(solver, &int, &range, &eq(1), &eq(2), &NoScope).unwrap(),
             "the rhs refinements are still demanded beside the bound"
-        );
-    }
-
-    #[test]
-    fn uint_subject_has_machine_bounds() {
-        let solver = &mut Solver::new();
-        let uint = Type::Base(BaseType::UInt);
-        let max = TypedExpr::lit(Lit::int(u64::MAX)).with_ty(int());
-        assert!(
-            smt_sub_at(
-                solver,
-                &uint,
-                &uint,
-                &[],
-                &[elem_cmp(CompareKind::LessOrEq, max)],
-                &NoScope,
-            )
-            .unwrap()
         );
     }
 
@@ -2460,7 +2424,7 @@ mod tests {
         let eq = [elem_cmp(CompareKind::Equals, lit(1))];
         let err = smt_sub_at(
             solver,
-            &Type::Base(BaseType::UInt),
+            &Type::Base(BaseType::Int),
             &Type::Base(BaseType::Bool),
             &eq,
             &[],
