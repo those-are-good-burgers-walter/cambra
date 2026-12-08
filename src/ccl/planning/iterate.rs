@@ -261,14 +261,19 @@ pub(super) fn insert_iterate_recurse(
         // Each transaction writer's source is iterated internally by the
         // mutable variable engine (the induction store for an accumulator); op-conversion
         // compiles it with `input=None`, so wrap it like a loop source.
-        // A top-level `Transact`'s source is one collection the engine sweeps, so it is an
-        // iteration site. A nested `Transact`'s is a **family** — one collection per
-        // enclosing position — whose site is the collection under the enclosing level,
-        // named where the family is built rather than here.
+        // A top-level `Transact` evaluates its initial values independently and sweeps
+        // each writer's source. A nested one receives its initial values and sources as
+        // morphisms of the enclosing input.
         TypedExprNode::Transact {
-            writers, parameter, ..
+            keys,
+            writers,
+            parameter,
+            ..
         } => {
             if parameter.is_none() {
+                for key in keys.iter_mut() {
+                    mark_component_source(&mut key.init, ctx, memo)?;
+                }
                 for w in writers.iter_mut() {
                     wrap_with_iterate(&mut w.source, ctx, memo, "transact-source")?;
                 }
@@ -319,6 +324,8 @@ pub(super) fn insert_iterate_recurse(
 /// A `box` planning left standing is the identity at runtime and compiles `𝑐` the same way,
 /// so the rule looks through it too: a per-row choice between boxed rows broadcasts each arm
 /// as `box(𝑐) ▷ const`.
+/// An unfed `let` evaluates its definition and body independently, as a product evaluates
+/// its components.
 fn mark_component_source(
     component: &mut Expr,
     ctx: &mut PlanningCtx,
@@ -332,7 +339,14 @@ fn mark_component_source(
     {
         return mark_component_source(argument, ctx, memo);
     }
-    if component.ty.is_collection() {
+    if let TypedExprNode::Let {
+        bound_expr, body, ..
+    } = &mut component.node
+    {
+        mark_component_source(bound_expr, ctx, memo)?;
+        return mark_component_source(body, ctx, memo);
+    }
+    if crate::ccl::generalize::opened(&component.ty).is_collection() {
         wrap_with_iterate(component, ctx, memo, "product-component-source")?;
     }
     Ok(())
@@ -454,19 +468,7 @@ pub(super) fn wrap_with_iterate(
         bound_expr, body, ..
     } = &mut expr.node
     {
-        // Every function-typed bound expr is made iteration-bearing,
-        // whether or not `body` uses it: op-conversion's `Let` arm
-        // compiles `bound_expr` unconditionally, so an unused,
-        // non-iteration-bearing function-typed binding would otherwise
-        // hit an `input=None` arm and error.  This wrap is the workaround
-        // for that eager compilation — #232 tracks making iteration
-        // use-driven so a dead binding is dropped rather than wrapped.
-        if matches!(
-            crate::ccl::generalize::opened(&bound_expr.ty),
-            Type::Fun { .. }
-        ) {
-            wrap_with_iterate(bound_expr, ctx, memo, site)?;
-        }
+        mark_component_source(bound_expr, ctx, memo)?;
         return wrap_with_iterate(body, ctx, memo, site);
     }
     if is_iteration_bearing(expr) {
