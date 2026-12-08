@@ -1515,12 +1515,15 @@ substituted when matching lower and upper bounds determine it. This also applies
 type argument. Each source's term
 substitution is applied in its recorded scope. The result must fit the function's scope and
 preserve the constraints on kinds, capabilities and proofs.
-The remaining variables become parameters of a `PolyType`. A variable under value binders
-becomes a family over their types. A pointwise subtype premise holds both endpoints under one
-telescope of index binders. Replaying the premise records those binders' instantiated domains
-for later generalization. Transport of a type family similarly records its index domains
-before transporting its body. The scheme inventory follows the index domains, including proofs in
-their refinements, before the scheme assigns premise indices. If both endpoints rename the same
+The remaining variables become parameters of a `PolyType`. A variable with value indices becomes
+a family over their types. Generalization keeps a function parameter or transparent local binding
+as an index when a retained constraint or another index type reads it. The inventory restores
+those reads and follows their dependencies to a fixed point. A positional reference keeps the
+function's parameter indices available to the constraints that use it. A pointwise subtype premise
+holds both endpoints under one telescope of index binders. Replaying the premise records those
+binders' instantiated domains for later generalization. Transport of a type family similarly records
+its index domains before transporting its body. The scheme inventory follows the index domains,
+including proofs in their refinements, before it assigns premise indices. If both endpoints rename the same
 local binders to refinement element indices, the premise can quantify those binders in their
 lexical scope when the rename is invertible and capture-free. An unconditional subtype premise
 connects two types under their endpoint substitutions. A witness respelling uses a kind proxy's

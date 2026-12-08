@@ -599,8 +599,10 @@ struct Inventory {
     orderings: Vec<Requirement>,
     obligations: Vec<Rc<super::traits::TraitObligation>>,
     let_exits: HashSet<Name>,
-    omitted_lets: HashSet<Name>,
+    omitted_indices: HashSet<Name>,
     reads: HashSet<Name>,
+    /// Whether a term reads a positional binder when considering removal of formal indices.
+    reads_indices: Option<bool>,
     names: HeldNames,
 }
 
@@ -614,18 +616,20 @@ impl Inventory {
     }
 
     fn for_scheme(solver: &Solver, cutoff: Level, definition: &Telescope, poly: &PolyType) -> Self {
-        Self::with_let_indices(solver, cutoff, definition, poly, HashSet::new())
+        Self::with_omitted_indices(solver, cutoff, definition, poly, HashSet::new(), false)
     }
 
-    fn with_let_indices(
+    fn with_omitted_indices(
         solver: &Solver,
         cutoff: Level,
         definition: &Telescope,
         poly: &PolyType,
-        omitted_lets: HashSet<Name>,
+        omitted_indices: HashSet<Name>,
+        track_indices: bool,
     ) -> Self {
         let mut roots = Self {
-            omitted_lets,
+            omitted_indices,
+            reads_indices: track_indices.then_some(false),
             ..Self::default()
         };
         if let Type::Fun {
@@ -648,23 +652,39 @@ impl Inventory {
         })
     }
 
-    fn project_let_indices(
+    fn project_indices(
         self,
         solver: &Solver,
         cutoff: Level,
         definition: &Telescope,
         poly: &PolyType,
     ) -> Self {
-        // A transparent let can index a family only while the scheme observes its value.
-        // Start by setting aside the definitions carried by scope exits. If any remaining
-        // premise or index type reads one, restore it and check the dependencies it brings in.
+        // A lexical binder indexes a type family when a constraint observes its value.
+        // Start with the function's parameters and transparent lets carried by scope exits.
+        // Restore each index read by a retained constraint or index type and walk the dependencies
+        // it brings in. A positional read can name one of the parameters, so keep their indices
+        // when the walk finds one.
         let mut omitted = self.let_exits.clone();
+        let formals: HashSet<_> = match poly.body.former() {
+            Type::Fun { binder, .. } => binder.names().cloned().collect(),
+            _ => HashSet::new(),
+        };
+        omitted.extend(formals.iter().cloned());
         omitted.retain(|name| !definition.contains(name));
         while !omitted.is_empty() {
-            let projected =
-                Self::with_let_indices(solver, cutoff, definition, poly, omitted.clone());
+            let projected = Self::with_omitted_indices(
+                solver,
+                cutoff,
+                definition,
+                poly,
+                omitted.clone(),
+                !formals.is_empty(),
+            );
             let before = omitted.len();
-            omitted.retain(|name| !projected.reads.contains(name));
+            omitted.retain(|name| {
+                !projected.reads.contains(name)
+                    && !(formals.contains(name) && projected.reads_indices == Some(true))
+            });
             if omitted.len() == before {
                 return projected;
             }
@@ -786,7 +806,7 @@ impl Inventory {
     /// Index types can observe a suspension or kind even when the current premises do not read it.
     fn index_uses(&self, solver: &Solver, cutoff: Level, definition: &Telescope) -> Self {
         let mut uses = Self {
-            omitted_lets: self.omitted_lets.clone(),
+            omitted_indices: self.omitted_indices.clone(),
             ..Self::default()
         };
         let mut domains = HashSet::new();
@@ -820,7 +840,7 @@ impl Inventory {
         if variable.level(solver) <= cutoff {
             return;
         }
-        let domains: Vec<_> = scheme_indices(variable, definition, &self.omitted_lets)
+        let domains: Vec<_> = scheme_indices(variable, definition, &self.omitted_indices)
             .filter_map(|name| {
                 let domain = solver.binder_domains.get(name)?;
                 (!matches!(domain, Type::Infer(v) if v.uid == variable.uid)
@@ -840,11 +860,11 @@ impl Inventory {
     }
 
     fn read_names<'n>(&mut self, names: impl IntoIterator<Item = &'n Name>) {
-        if !self.omitted_lets.is_empty() {
+        if !self.omitted_indices.is_empty() {
             self.reads.extend(
                 names
                     .into_iter()
-                    .filter(|name| self.omitted_lets.contains(*name))
+                    .filter(|name| self.omitted_indices.contains(*name))
                     .cloned(),
             );
         }
@@ -872,11 +892,11 @@ impl Inventory {
 fn scheme_indices<'v>(
     variable: &'v InferVar,
     definition: &'v Telescope,
-    omitted_lets: &'v HashSet<Name>,
+    omitted_indices: &'v HashSet<Name>,
 ) -> impl Iterator<Item = &'v Name> {
     variable.telescope.iter().filter(|name| {
         !definition.contains(name)
-            && !omitted_lets.contains(name)
+            && !omitted_indices.contains(name)
             && !variable
                 .opaque()
                 .is_some_and(|opaque| opaque.contains(name))
@@ -941,16 +961,21 @@ impl HeldVisitor for Inventory {
 
     fn project_bound_frame(&mut self, frame: &Subst) -> Option<Subst> {
         self.let_exits.extend(frame.let_binders().cloned());
-        match frame.omit_let_binders(&self.omitted_lets) {
+        match frame.omit_let_binders(&self.omitted_indices) {
             std::borrow::Cow::Borrowed(_) => None,
             std::borrow::Cow::Owned(frame) => Some(frame),
         }
     }
 
     fn substitution(&mut self, frame: &Subst) {
-        if !self.omitted_lets.is_empty() {
+        if !self.omitted_indices.is_empty() {
             frame.visit_mentioned_names(|name| {
-                if self.omitted_lets.contains(&name) {
+                if name.pi_bound_index().is_some()
+                    && let Some(reads_indices) = &mut self.reads_indices
+                {
+                    *reads_indices = true;
+                }
+                if self.omitted_indices.contains(&name) {
                     self.reads.insert(name);
                 }
             });
@@ -1007,7 +1032,10 @@ impl HeldVisitor for Inventory {
         if !self.terms.insert(Rc::as_ptr(term)) {
             return false;
         }
-        if !self.omitted_lets.is_empty() {
+        if self.reads_indices == Some(false) && crate::ccl::ty::reads_an_index(term) {
+            self.reads_indices = Some(true);
+        }
+        if !self.omitted_indices.is_empty() {
             let reads = crate::ccl::free_names::Reads {
                 capabilities: true,
                 ..EVERY_READ
@@ -1798,7 +1826,7 @@ pub(super) fn generalize(
     } else {
         inventory
     }
-    .project_let_indices(solver, cutoff, definition, &poly);
+    .project_indices(solver, cutoff, definition, &poly);
     let reduction = Reduction::from_inventory(solver, cutoff, definition, &inventory);
     let mut captured_kind_binders = HashMap::new();
     let captured_kinds = inventory.kinds.iter().chain(
@@ -1874,7 +1902,7 @@ pub(super) fn generalize(
         solver,
         cutoff,
         definition,
-        omitted_lets: &inventory.omitted_lets,
+        omitted_indices: &inventory.omitted_indices,
         reduction: &reduction,
         local_names,
         parameters: Vec::new(),
@@ -3424,7 +3452,7 @@ struct Project<'s> {
     solver: &'s mut Solver,
     cutoff: Level,
     definition: &'s Telescope,
-    omitted_lets: &'s HashSet<Name>,
+    omitted_indices: &'s HashSet<Name>,
     reduction: &'s Reduction,
     local_names: HashSet<Name>,
     parameters: Vec<crate::ccl::ty::PolyParam>,
@@ -3514,7 +3542,7 @@ impl Project<'_> {
             let ty = self.variable(&replacement.variable);
             let mut into = replacement
                 .into
-                .omit_let_binders(self.omitted_lets)
+                .omit_let_binders(self.omitted_indices)
                 .into_owned();
             into.rewrite_held_payloads(self);
             return into.apply_type_in(self.solver, &ty);
@@ -3525,7 +3553,7 @@ impl Project<'_> {
             variable.uid,
             variable.telescope,
         );
-        let scope: Vec<_> = scheme_indices(variable, self.definition, self.omitted_lets)
+        let scope: Vec<_> = scheme_indices(variable, self.definition, self.omitted_indices)
             .filter(|n| {
                 // A variable standing for a binder's type cannot be indexed by a
                 // value whose domain is the variable itself.
@@ -3611,8 +3639,12 @@ impl Project<'_> {
         let barrier = [lower, upper]
             .iter()
             .any(|ty| matches!(ty, Type::Infer(v) if v.is_barrier()));
-        let mut lower_frame = lower_frame.omit_let_binders(self.omitted_lets).into_owned();
-        let mut upper_frame = upper_frame.omit_let_binders(self.omitted_lets).into_owned();
+        let mut lower_frame = lower_frame
+            .omit_let_binders(self.omitted_indices)
+            .into_owned();
+        let mut upper_frame = upper_frame
+            .omit_let_binders(self.omitted_indices)
+            .into_owned();
         let lower_keys = self.explicit_keys(lower, &mut lower_frame);
         let upper_keys = self.explicit_keys(upper, &mut upper_frame);
         let lower = self.ty(lower_keys.as_ref().unwrap_or(lower));
@@ -4449,6 +4481,37 @@ mod tests {
     use crate::ccl::infer::solver::scheme::PolyScheme;
     use crate::ccl::infer::solver::{ConstrainCache, constrain_subtype};
     use crate::ccl::{BaseType, Name};
+
+    #[test]
+    fn unread_parameters_do_not_index_later_argument_types() {
+        let solver = &mut Solver::new();
+        let mut scope = Telescope::empty();
+        let components: Vec<_> = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|spelling| {
+                let name = Name::fresh(spelling);
+                let ty = Type::Infer(InferVar::fresh_in(solver, 1, &scope));
+                solver.binder_domains.insert(name.clone(), ty.clone());
+                scope = scope.extended(name.clone());
+                (Some(name), ty)
+            })
+            .collect();
+        let body = Type::fun_binding(
+            crate::ccl::FunBinder::Parameters(components.iter().map(|(n, _)| n.clone()).collect()),
+            Type::DepTuple(components.clone()),
+            components[0].1.clone(),
+            crate::ccl::ty::FunKind::Compute,
+        );
+        let scheme = PolyScheme::poly(0, body).generalize(solver);
+        assert_eq!(scheme.polymorphic.params.len(), components.len());
+        assert!(
+            scheme
+                .polymorphic
+                .params
+                .iter()
+                .all(|parameter| { matches!(parameter.kind, crate::ccl::ty::TypeKind::Type) })
+        );
+    }
 
     #[test]
     fn a_result_barrier_checks_each_use_in_its_own_scope() {
