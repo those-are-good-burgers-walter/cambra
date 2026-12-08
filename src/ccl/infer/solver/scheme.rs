@@ -3477,6 +3477,50 @@ impl super::transport::Transport for Copying<'_> {
         Type::family(solver, fresh_binders, fresh_body)
     }
 
+    // An applied family becomes a suspension. Its arguments must name the tuple's binders
+    // before it becomes part of the name-spelled solver graph.
+    fn dependent_tuple(
+        &mut self,
+        solver: &mut Solver,
+        ty: &Type,
+        side: Side,
+        _summary: &super::levels::LevelSummary<'_>,
+    ) -> Option<Type> {
+        let Type::DepTuple(components) = ty else {
+            unreachable!("transport visits this hook only for a dependent tuple");
+        };
+        if !holds_family_app(ty) {
+            return None;
+        }
+        let names: Vec<_> = components
+            .iter()
+            .map(|(name, _)| match name {
+                Some(name) => self.label(name),
+                None => crate::ccl::Name::fresh("__component"),
+            })
+            .collect();
+        let opened = crate::ccl::subst::open_tuple_components(
+            solver,
+            components,
+            |index, _| crate::ccl::subst::Mapping::Rename(names[index].clone()),
+            crate::ccl::Ids::Fresh,
+        );
+        let mut freshened: Vec<_> = names
+            .into_iter()
+            .zip(opened)
+            .map(|(name, ty)| {
+                let ty = super::transport::transport(solver, &ty, side, self);
+                solver
+                    .binder_domains
+                    .entry(name.clone())
+                    .or_insert_with(|| ty.clone());
+                (Some(name), ty)
+            })
+            .collect();
+        crate::ccl::subst::close_tuple_components(solver, &mut freshened, crate::ccl::Ids::Fresh);
+        Some(Type::DepTuple(freshened))
+    }
+
     // An application of a family parameter discharges that parameter's binders to its terms by
     // name, so a codomain holding one is freshened opened at the binder.
     fn codomain(

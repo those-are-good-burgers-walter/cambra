@@ -156,6 +156,16 @@ pub(crate) trait Transport {
         side: Side,
         summary: &LevelSummary<'_>,
     ) -> Type;
+    /// A dependent tuple whose components need their binders while being transported.
+    fn dependent_tuple(
+        &mut self,
+        _solver: &mut Solver,
+        _ty: &Type,
+        _side: Side,
+        _summary: &LevelSummary<'_>,
+    ) -> Option<Type> {
+        None
+    }
     /// A function's codomain, `c`, under the function's binder `name`: a copy opens one holding
     /// a family application at the binder, so the application discharges by name.
     fn codomain(
@@ -227,6 +237,11 @@ pub(super) fn transport_at<T: Transport + ?Sized>(
 ) -> Type {
     if !t.reaches(ty, summary.level(solver, ty)) {
         return ty.clone();
+    }
+    if matches!(ty, Type::DepTuple(_))
+        && let Some(mapped) = t.dependent_tuple(solver, ty, side, summary)
+    {
+        return mapped;
     }
     if let Some(mapped) = ty.map_structural_children(&mut StructuralTransport {
         solver,

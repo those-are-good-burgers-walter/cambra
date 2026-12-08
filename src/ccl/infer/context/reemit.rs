@@ -536,12 +536,26 @@ impl ParameterTypes {
     fn open(self, solver: &mut Solver, params: &[TypedBinding]) -> Vec<Type> {
         match self {
             Self::Independent(types) => types,
-            Self::Dependent(components) => crate::ccl::subst::open_tuple_components(
-                solver,
-                &components,
-                |index, _| crate::ccl::subst::Mapping::Rename(params[index].name.clone()),
-                crate::ccl::Ids::Fresh,
-            ),
+            Self::Dependent(components) => {
+                // Stored terms refer to earlier components by index. The live bounds of
+                // an instantiated family refer to those same components by name.
+                let into_replay = components
+                    .iter()
+                    .zip(params)
+                    .filter_map(|((from, _), to)| from.as_ref().map(|from| (from, &to.name)))
+                    .fold(crate::ccl::subst::Subst::id(), |s, (from, to)| {
+                        s.extended_rename(from, to)
+                    });
+                crate::ccl::subst::open_tuple_components(
+                    solver,
+                    &components,
+                    |index, _| crate::ccl::subst::Mapping::Rename(params[index].name.clone()),
+                    crate::ccl::Ids::Fresh,
+                )
+                .into_iter()
+                .map(|ty| into_replay.apply_type_in(solver, &ty))
+                .collect()
+            }
         }
     }
 }
