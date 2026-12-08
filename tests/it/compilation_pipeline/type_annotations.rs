@@ -19,6 +19,22 @@ use cambra::chl_parser::{self, FileId};
 use cambra::interpreter::{BaseType, ColumnValue, Predicate, Tile, Value};
 
 #[test]
+fn a_caller_can_use_a_bound_shared_by_all_literal_elements() {
+    let source = indoc! {"
+        def make(dummy: Int):
+            [1, 2, 3]
+    "};
+    check_scalar(
+        &format!("{source}xs: Array(3, {{Int where _ >= 1}}) = make(0)\nsum(xs)\n"),
+        Value::Int(6),
+    );
+    check_compile_error(
+        &format!("{source}xs: Array(3, {{Int where _ > 1}}) = make(0)\nsum(xs)\n"),
+        "Annotation mismatch",
+    );
+}
+
+#[test]
 fn a_failed_open_key_membership_reports_the_collection_annotation() {
     check_compile_error(
         indoc! {r#"
