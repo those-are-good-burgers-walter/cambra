@@ -5233,9 +5233,9 @@ impl CapabilityVar {
         })
     }
 
-    /// Whether an input determined only at a use reaches this variable.
+    /// Whether an input whose effects remain open at a use reaches this variable.
     pub(crate) fn reaches_open_input(&self, solver: &mut Solver) -> bool {
-        self.any_open_input(solver, &mut |_, _| true)
+        self.any_open_input(solver, &mut |solver, source| !source.closed(solver).1)
     }
 
     /// A requirement or a callback can supply an exception at a use. A declared
