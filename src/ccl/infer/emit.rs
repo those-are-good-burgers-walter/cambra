@@ -1616,8 +1616,9 @@ pub(super) fn emit_apply<C: Typing>(
             resolve_method(function, &raw_arg_ty, ctx)?;
         }
         // A lambda of one parameter applied where it stands, `𝑎 ▷ (λ 𝑥 → body)`, binds `𝑥`
-        // at the argument's type, as `let 𝑥 = 𝑎 in body` does. A comprehension's element can
-        // then read a type family at the key supplied by its generator.
+        // at the argument's structural type. A comprehension's element can then read a type
+        // family at the key supplied by its generator. An inference slot receives the argument
+        // through a bound so the parameter's uses meet it in the binding's scope.
         // (`src/ccl/design/type-inference.md`, "A lambda applied where it stands binds its
         // parameter first").
         if let TypedExprNode::Lambda { params, .. } = &mut function.node
@@ -1625,7 +1626,9 @@ pub(super) fn emit_apply<C: Typing>(
             && param.user_annotation.is_none()
             && matches!(param.ty, Type::Hole)
         {
-            if param.parameter_mode == crate::ccl::place::ParameterMode::Value {
+            if param.parameter_mode == crate::ccl::place::ParameterMode::Value
+                && !matches!(arg_ty.former(), Type::Infer(_))
+            {
                 param.ty = arg_ty.clone();
             } else {
                 let slot = ctx.binding_slot(&mut param.ty);

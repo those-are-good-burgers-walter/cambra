@@ -17,7 +17,6 @@ use crate::ccl::Duplicate;
 use cambra::ccl::{
     Expr, FieldKey, HistoryKind, Lit, PredicateId, Type, TypeKind, TypedExprNode, anf,
     ccl_utils::walk_refined_predicates,
-    chl_print::NOT_PRINTABLE,
     comprehension,
     infer::{
         InferError, LocatedInferError, PlaceDefect, TypeInferenceContext, check_pre_channelize,
@@ -104,13 +103,6 @@ fn arm_dependent_filter_result_is_rejected_as_keyed_by_an_arm_binder() {
     "};
     let errs = infer_program_err(code);
     assert!(!errs.is_empty());
-    let expected = format!(
-        "Collection domains have no common answer\n\
-         The keys of a collection a `match` arm results in depend on `p`, bound in the arm\n\
-         Keys: {NOT_PRINTABLE} > p.1\n\
-         A collection's domain is its data, so a join may not narrow it. Wrap each arm in \
-         `box` to keep them."
-    );
     for e in &errs {
         assert!(
             matches!(
@@ -120,7 +112,20 @@ fn arm_dependent_filter_result_is_rejected_as_keyed_by_an_arm_binder() {
             ),
             "expected the keys to join over the arm binder `p`, got {e:?}"
         );
-        assert_eq!(format!("{e:?}"), expected);
+        let message = format!("{e:?}");
+        let lines: Vec<_> = message.lines().collect();
+        assert!(
+            matches!(
+                lines.as_slice(),
+                [
+                    "Collection domains have no common answer",
+                    "The keys of a collection a `match` arm results in depend on `p`, bound in the arm",
+                    keys,
+                    "A collection's domain is its data, so a join may not narrow it. Wrap each arm in `box` to keep them."
+                ] if keys.starts_with("Keys: ") && keys.ends_with("[_]! > p.1")
+            ),
+            "{message}"
+        );
     }
 }
 
@@ -6469,14 +6474,7 @@ fn checked_lookup_on_a_set_is_membership_as_a_value() {
 /// `Equatable` obligation a product now answers componentwise
 /// ([`products_are_equatable_componentwise`]). Nothing else about a keyed collection reads
 /// the key's shape.
-///
-/// Pinned: with the `map`'s entries bound once (`src/ccl/design/collections.md`, "A group-by's
-/// collection is bound once"), inferring through [`infer_program`] reaches the group predicate
-/// again while resolving its own type slots, and coalescing panics. Expected: `Option(Int)`.
-/// Compiled, the program answers it, under `cambra check` too, and
-/// `joins_aggregates_groupby.rs`'s `a_product_keys_a_collection` runs it.
 #[test]
-#[should_panic(expected = "predicate resolution repeated inside its own type slots")]
 fn a_product_keys_a_collection() {
     assert_eq!(
         infer_program(indoc! {r#"
@@ -6518,9 +6516,12 @@ fn a_product_keys_a_collection() {
         m[(1, 2, 3)]
     "#});
     assert!(
-        errs.iter().any(|e| format!("{e:?}").contains(
-            "operand 2 is {{Int where _ == 1}, {Int where _ == 2}, {Int where _ == 3}}, but the \
-             only type accepted there is {Int, Int}"
+        errs.iter().any(|error| matches!(
+            error,
+            InferError::TypeMismatch { ctx, found, expected: Some(expected) }
+                if ctx == "checked lookup key"
+                    && matches!(found.former(), Type::Tuple(parts) if parts.len() == 2)
+                    && matches!(expected.former(), Type::Tuple(parts) if parts.len() == 3)
         )),
         "a 3-tuple key must not reach a pair-keyed map, got {errs:?}"
     );

@@ -505,11 +505,12 @@ which is how every later pass passes several values; a predicate reads a list as
 
 #### A lambda applied where it stands binds its parameter first
 
-An application `𝑎 ▷ (λ 𝑥 → body)` binds an unannotated value parameter at `𝑎`'s type before it
-emits the body, as `let 𝑥 = 𝑎 in body` does. A comprehension's generator supplies its element's
-type this way. If the source has type `(k: K) |=> V(k)`, the binder at a key `j` has type `V(j)`.
-A borrowed parameter still has a slot that receives the argument's place and records reads from
-that place.
+An application `𝑎 ▷ (λ 𝑥 → body)` binds an unannotated value parameter at `𝑎`'s structural type
+before it emits the body. If a comprehension's source has type `(k: K) |=> V(k)`, the binder at a
+key `j` has type `V(j)`. When the argument is an inference variable, a fresh parameter slot
+receives it as a lower bound. The slot can receive bounds in the binding's scope, which can name
+binders outside the argument's telescope. A borrowed parameter's slot receives the argument's
+place and records reads from that place.
 
 #### A definition group is emitted in the order its references need
 

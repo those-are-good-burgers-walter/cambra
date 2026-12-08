@@ -2754,11 +2754,8 @@ fn a_data_function_type_admits_both_collections(#[case] code: &str, #[case] expe
     check_scalar(code, Value::Int(expected));
 }
 
-/// A definition returning a lambda whose filter reads the lambda's parameter, and the
-/// definition's own where it does. The comprehension's elements carry the filter, which reads
-/// the source `xs`; resolving the type of `xs`'s elements meets that same filter again, so the
-/// resolution reads itself. Each case returns its sum once that resolution stays inside `xs`'s
-/// own type.
+/// The filter reads the returned lambda's parameter and the captured `k`. Resolving the
+/// source's elements encounters the filter in its own type slots.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[case::once(indoc! {"
@@ -2771,16 +2768,21 @@ fn a_data_function_type_admits_both_collections(#[case] code: &str, #[case] expe
         \\xs -> [y + k for y in xs if y > k]
     sum(mk(1)([1, 2, 3])) + sum(mk(2)([1, 5]))
 "}, 14)]
-#[case::a_filter_reading_a_constant(indoc! {"
-    def mk(k):
-        \\xs -> [y + k for y in xs if y > 1]
-    sum(mk(1)([1, 2, 3]))
-"}, 7)]
-// Pinned on the failure rather than ignored, so the case reports when the resolution stops
-// reading itself.
 #[should_panic(expected = "predicate resolution repeated inside its own type slots")]
 fn a_returned_lambda_filtering_its_parameter(#[case] code: &str, #[case] expected: i64) {
     check_scalar(code, Value::Int(expected));
+}
+
+#[test]
+fn a_returned_lambda_filters_its_parameter_against_a_constant() {
+    check_scalar(
+        indoc! {"
+            def mk(k):
+                \\xs -> [y + k for y in xs if y > 1]
+            sum(mk(1)([1, 2, 3]))
+        "},
+        Value::Int(7),
+    );
 }
 
 /// A written domain, a type parameter included, names a plain collection, so a type parameter
