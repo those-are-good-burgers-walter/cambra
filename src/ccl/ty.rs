@@ -1604,20 +1604,6 @@ impl FunKindVar {
         self.binder_position(solver, w).is_some()
     }
 
-    /// Whether this kind can never bind a witness, including through a copied name class.
-    pub(crate) fn has_empty_witness_scope(&self, solver: &Solver) -> bool {
-        if self.binders_of().is_some()
-            || !matches!(self.resolved_in(solver), KindPin::Plain | KindPin::Compute)
-        {
-            return false;
-        }
-        let classes = solver.kind_classes();
-        classes.name_root(self).map_or_else(
-            || self.named_binder_ids(solver).is_empty(),
-            |root| classes.names[root].positions.is_empty(),
-        )
-    }
-
     /// Which of this kind's binders `w` is, where a part of a function of this kind can name
     /// it ([`Self::may_bind`]): its position in the sum binding it, since binders correspond
     /// by position across a kind edge.

@@ -1215,13 +1215,6 @@ impl WitnessScope {
             WitnessScope::Binders(ws) => ws.contains(w),
         }
     }
-
-    pub(crate) fn is_empty_in(&self, solver: &Solver) -> bool {
-        match self {
-            WitnessScope::Kind(k) => k.has_empty_witness_scope(solver),
-            WitnessScope::Binders(ws) => ws.is_empty(),
-        }
-    }
 }
 
 /// A variable's distinct witness scopes in registration order. A concrete scope keeps its

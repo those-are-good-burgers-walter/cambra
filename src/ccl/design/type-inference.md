@@ -1534,9 +1534,7 @@ including proofs in their refinements, before it assigns premise indices. If bot
 local binders to refinement element indices, the premise can quantify those binders in their
 lexical scope when the rename is invertible and capture-free. An unconditional subtype premise
 connects two types under their endpoint substitutions. A witness respelling uses a kind proxy's
-binder owner when the two share their witness positions and arity. A kind with zero binders needs
-no respelling. Generalization drops a witness scope only if it cannot bind any names, including
-names shared by a copy or a proxy. The basis composes
+binder owner when the two share their witness positions and arity. A kind with zero binders needs no respelling. The basis composes
 premises at equal endpoints in the same typed telescope. A premise with no index binders uses the
 ambient telescope, including when it carries endpoint substitutions. The basis keeps a cycle
 through each strongly connected component and the transitive reduction of the component graph.
@@ -1548,8 +1546,6 @@ lower bound can take that bound at its declared indices. The parameter's kind bi
 no other uses or witnesses. If the parameter has a kind constraint, the lower type must supply
 that kind. Generalization follows the same rule through a chain of parameters, applies each
 bound at the codomain's arguments, and preserves the type lets that scope those arguments.
-A bound that brings its own witness binders can move intact. A reference to a witness outside
-that bound prevents the move.
 A caller can widen the resulting codomain by subtyping.
 A family read only in inferred expression types can use a single closed lower bound as its
 witness. Each member of its equality class must have only subtype bounds, no independent kind
