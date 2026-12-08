@@ -2209,6 +2209,7 @@ pub(super) fn generalize(
     project_result_bound(project.solver, definition, &generated, &mut poly);
     project_unscoped_body_bounds(project.solver, definition, &generated, &mut poly);
     project_body_kind_bounds(project.solver, definition, &mut poly);
+    project_lexical_family_equalities(project.solver, &generated, &mut poly);
     clauses::generalize(project.solver, definition, &mut poly);
     minimize_capability_relations(&mut poly);
     retain_used_barrier_binders(&mut poly);
@@ -2456,6 +2457,219 @@ fn project_result_bound(
     poly.function_kinds
         .parameters
         .retain(|parameter| !removed_kinds.contains(&parameter.uid));
+}
+
+/// Use a pointwise family equality where the actual arguments satisfy its let definitions.
+fn project_lexical_family_equalities(
+    solver: &mut Solver,
+    generated: &HashSet<TypeParamId>,
+    poly: &mut PolyType,
+) {
+    use super::held::HeldTypeScope;
+    use crate::ccl::subst::binder_arguments;
+    use crate::ccl::ty::{cmp_type_for_term, eq_term_reading};
+    use crate::ccl::{Ids, TypedExprNode};
+
+    struct Equality<'a> {
+        premises: [usize; 2],
+        kind: FunKindVarId,
+        scope: &'a SubtypeContext,
+        value: &'a Type,
+    }
+
+    struct ProjectEqualFamilies<'a, 's> {
+        solver: &'s mut Solver,
+        equalities: HashMap<TypeParamId, Equality<'a>>,
+        scope: HeldTypeScope,
+        memo: crate::ccl::ccl_utils::PredMemo<Vec<(Name, *const HeldTerm, u32)>>,
+    }
+
+    impl HeldRewriter for ProjectEqualFamilies<'_, '_> {
+        fn type_scope(&mut self) -> Option<&mut HeldTypeScope> {
+            Some(&mut self.scope)
+        }
+
+        fn finish_type(&mut self, ty: &mut Type) -> bool {
+            let Some((parameter, args)) = ty.applied_parameter() else {
+                return false;
+            };
+            let Some(equality) = self.equalities.get(&parameter.id) else {
+                return false;
+            };
+            let arguments = binder_arguments(
+                equality
+                    .scope
+                    .binders
+                    .iter()
+                    .zip(args)
+                    .map(|((name, _), arg)| (name, &arg.term)),
+            )
+            .copying(Ids::Fresh);
+            for (name, definition) in &equality.scope.lexical {
+                let Some((_, arg)) = equality
+                    .scope
+                    .binders
+                    .iter()
+                    .zip(args)
+                    .find(|((n, _), _)| n == name)
+                else {
+                    return false;
+                };
+                let expected = arguments.apply_expr_in(self.solver, definition);
+                if !eq_term_reading(&arg.term, &expected, self.scope.reads()) {
+                    return false;
+                }
+            }
+            let value = equality
+                .scope
+                .lower
+                .acting_on_type(equality.value)
+                .copying(Ids::Fresh)
+                .apply_type_in(self.solver, equality.value);
+            let answer = arguments.apply_type_in(self.solver, &value);
+            if crate::ccl::ty::has_free_witness_ref(&answer, &[]) {
+                return false;
+            }
+            *ty = answer;
+            true
+        }
+
+        fn held_term(&mut self, held: &mut dyn crate::ccl::ty::TermHolder) -> bool {
+            let scope = self
+                .scope
+                .reads()
+                .map(|(name, term, by)| (name.clone(), Rc::as_ptr(term), by))
+                .collect();
+            let memo = self.memo.clone();
+            super::held::rewrite_held_term_in(&memo, &scope, held, |term| term.rewrite_held(self))
+        }
+    }
+
+    if !poly.subtypes.iter().any(|premise| {
+        premise
+            .context
+            .as_ref()
+            .is_some_and(|scope| !scope.lexical.is_empty())
+    }) {
+        return;
+    }
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "premise equality does not read solver state"
+    )]
+    let premises: HashMap<_, _> = poly.subtypes.iter().zip(0..).collect();
+    let bindings: HashMap<_, _> = poly
+        .function_kinds
+        .bindings
+        .iter()
+        .map(|binding| (binding.parameter, binding))
+        .collect();
+    let barriers: HashSet<_> = poly.result_barriers.iter().map(|b| b.parameter).collect();
+    let mut families = HashMap::new();
+    for (position, premise) in poly.subtypes.iter().enumerate() {
+        let Some((parameter, indices)) = premise.upper.applied_parameter() else {
+            continue;
+        };
+        let id = parameter.id;
+        let Some(scope) = &premise.context else {
+            continue;
+        };
+        let Some(binding) = bindings.get(&id) else {
+            continue;
+        };
+        if !generated.contains(&id)
+            || barriers.contains(&id)
+            || premise.defines_family
+            || !premise.lower.has_no_fun_kind()
+            || scope.lexical.is_empty()
+            || scope.guard.is_some()
+            || !scope.upper.is_id()
+            || !scope.lower.is_term_substitution()
+            || !binding.witness_scopes.is_empty()
+            || !binding.kind.is_quantified()
+            || binding.kind.quantified_pin() != KindPin::Unpinned
+            || binding.kind.has_quantified_names()
+            || binding.kind.binders_of().is_some()
+            || indices.len() != scope.binders.len()
+            || !scope.binders.iter().map(|(n, _)| n).eq(&binding.indices)
+            || !indices
+                .iter()
+                .zip(&scope.binders)
+                .zip(parameter.index_domains())
+                .all(|((arg, (name, domain)), declared)| {
+                    matches!(&arg.term.node, TypedExprNode::Var(n) if n == name)
+                        && cmp_type_for_term(&arg.term.ty, domain).is_eq()
+                        && cmp_type_for_term(domain, declared).is_eq()
+                })
+        {
+            continue;
+        }
+        let mut reverse = premise.clone();
+        std::mem::swap(&mut reverse.lower, &mut reverse.upper);
+        let scope_reverse = reverse
+            .context
+            .as_mut()
+            .expect("reversing a scoped premise");
+        std::mem::swap(&mut scope_reverse.lower, &mut scope_reverse.upper);
+        let Some(&other) = premises.get(&reverse) else {
+            continue;
+        };
+        // An equality cannot define a type in terms of itself.
+        let mut reads = ParameterReads::default();
+        premise.lower.walk_held(&mut reads);
+        scope.lower.walk_held_payloads(&mut reads);
+        if reads.seen.contains(&id) {
+            continue;
+        }
+        families.entry(id).or_insert(Equality {
+            premises: [position, other],
+            kind: binding.kind.uid,
+            scope,
+            value: &premise.lower,
+        });
+    }
+    if families.is_empty() {
+        return;
+    }
+    let _frame = crate::ccl::provenance::copy_frame("infer.project_lexical_family_equalities");
+    let mut rewrite = ProjectEqualFamilies {
+        solver,
+        equalities: families,
+        scope: HeldTypeScope::default(),
+        memo: Default::default(),
+    };
+    if !poly.body.rewrite_held(&mut rewrite) {
+        return;
+    }
+    // Both premises are still present. Drop them only where the reduced scheme
+    // has no occurrence of the parameter beyond their two endpoints and no
+    // occurrence of its kind beyond its declaration and binding.
+    let mut reads = BodyProjectionReads::default();
+    poly.walk_held(&mut reads);
+    let mut removed_positions = HashSet::new();
+    let mut removed_params = HashSet::new();
+    let mut removed_kinds = HashSet::new();
+    for (id, equality) in rewrite.equalities {
+        if reads.types.get(&id) == Some(&2) && reads.kinds.get(&equality.kind) == Some(&2) {
+            removed_positions.extend(equality.premises);
+            removed_params.insert(id);
+            removed_kinds.insert(equality.kind);
+        }
+    }
+    let mut position = 0;
+    poly.subtypes.retain(|_| {
+        let keep = !removed_positions.contains(&position);
+        position += 1;
+        keep
+    });
+    poly.params
+        .retain(|p| !removed_params.contains(&p.param.id));
+    poly.function_kinds
+        .bindings
+        .retain(|b| !removed_params.contains(&b.parameter));
+    poly.function_kinds
+        .parameters
+        .retain(|k| !removed_kinds.contains(&k.uid));
 }
 
 /// A body parameter used on one side can take its sole bound on that side.
@@ -5273,6 +5487,77 @@ mod tests {
         assert!(basis.contains(&edge(0, 1, 3)));
         assert!(basis.contains(&edge(1, 2, 3)));
         assert!(basis.contains(&edge(0, 2, 4)));
+    }
+
+    #[rstest::rstest]
+    #[case::all_sites_satisfy_the_premise(1, true)]
+    #[case::a_site_has_a_different_definition(2, false)]
+    fn lexical_family_equality_applies_only_at_matching_arguments(
+        #[case] second: i64,
+        #[case] removed: bool,
+    ) {
+        use crate::ccl::ty::{FamilyApp, PolyParam, TypeKind, TypeLet};
+        use crate::ccl::{Lit, TypedExpr};
+
+        let int = Type::Base(BaseType::Int);
+        let value = |n| HeldTerm::new(TypedExpr::lit(Lit::Int(n)).with_ty(int.clone()));
+        let index = Name::fresh("index");
+        let family = TypeParam::opened_family("Item", 1, None, None, vec![int.clone()]);
+        let at = |name: &Name| {
+            Type::FamilyApp(FamilyApp::new(
+                Rc::clone(&family),
+                vec![HeldTerm::new(TypedExpr::var(name).with_ty(int.clone()))],
+            ))
+        };
+        let result = Type::Base(BaseType::String);
+        let mut lower = SubtypeRequirement::new(result.clone(), at(&index));
+        lower.context = Some(Box::new(SubtypeContext {
+            binders: vec![(index.clone(), int.clone())],
+            lexical: vec![(index.clone(), value(1))],
+            lower: Subst::id(),
+            upper: Subst::id(),
+            guard: None,
+        }));
+        let mut upper = lower.clone();
+        std::mem::swap(&mut upper.lower, &mut upper.upper);
+        let bound = |n| {
+            let name = Name::fresh("a");
+            Type::Let(Rc::new(TypeLet::new(name.clone(), value(n), at(&name))))
+        };
+        let mut poly = PolyScheme::poly(0, Type::Tuple(vec![bound(1), bound(second)]))
+            .polymorphic
+            .as_ref()
+            .clone();
+        poly.params.push(PolyParam {
+            param: Rc::clone(&family),
+            kind: TypeKind::family(vec![int.clone()], None),
+            bound_at: None,
+            lower: vec![],
+            upper: vec![],
+        });
+        let kind = FunKindVar::quantified(1, Telescope::empty(), KindPin::Unpinned, vec![], None);
+        poly.function_kinds.parameters.push(Rc::clone(&kind));
+        poly.function_kinds.bindings.push(TypeParameterBinding {
+            parameter: family.id,
+            kind,
+            indices: vec![index],
+            witness_scopes: vec![],
+        });
+        poly.subtypes.extend([lower, upper]);
+
+        project_lexical_family_equalities(
+            &mut Solver::new(),
+            &HashSet::from([family.id]),
+            &mut poly,
+        );
+        let Type::Tuple(parts) = &poly.body else {
+            panic!("expected the result tuple")
+        };
+        assert_eq!(TypeLet::peel(&parts[0]).1, &result);
+        assert_eq!(TypeLet::peel(&parts[1]).1 == &result, removed);
+        assert_eq!(poly.params.is_empty(), removed);
+        assert_eq!(poly.subtypes.is_empty(), removed);
+        assert_eq!(poly.function_kinds.bindings.is_empty(), removed);
     }
 
     #[test]

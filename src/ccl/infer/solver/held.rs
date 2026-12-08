@@ -14,14 +14,15 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::ccl::Type;
 use crate::ccl::capabilities::{Capabilities, CapabilityVar, CapabilityVarId, Requirement};
 use crate::ccl::expr::TypedExpr;
 use crate::ccl::infer::solver::traits::{TraitObligation, TraitObligationId};
 use crate::ccl::infer_var::{InferVar, InferVarId};
 use crate::ccl::ty::{
-    FunKind, FunKindVar, FunKindVarId, FunctionKindScheme, TermHolder, TraitRequirement,
+    FunKind, FunKindVar, FunKindVarId, FunctionKindScheme, HeldTerm, LetReadDefinition, TermHolder,
+    TraitRequirement,
 };
+use crate::ccl::{Name, Type};
 
 /// One handle to a typing run's state.
 #[derive(Clone)]
@@ -288,12 +289,12 @@ pub trait HeldVisitor {
     /// Whether to walk `term`, a term a type holds (a refinement's predicate, a projection's
     /// sum, a family's argument). A term can be shared by many types, so a walk that has seen
     /// one may skip it.
-    fn enter_term(&mut self, _term: &Rc<crate::ccl::ty::HeldTerm>) -> bool {
+    fn enter_term(&mut self, _term: &Rc<HeldTerm>) -> bool {
         true
     }
 
     /// Finish a held term whose entry the visitor accepted.
-    fn leave_term(&mut self, _term: &Rc<crate::ccl::ty::HeldTerm>) {}
+    fn leave_term(&mut self, _term: &Rc<HeldTerm>) {}
 }
 
 impl<F: FnMut(Held)> HeldVisitor for F {
@@ -308,7 +309,7 @@ pub(super) fn visit_handles(limit: usize, visit: impl FnMut(Held)) -> impl HeldV
     struct Handles<F> {
         visit: F,
         limit: usize,
-        terms: HashMap<*const crate::ccl::ty::HeldTerm, usize>,
+        terms: HashMap<*const HeldTerm, usize>,
     }
 
     impl<F: FnMut(Held)> HeldVisitor for Handles<F> {
@@ -316,7 +317,7 @@ pub(super) fn visit_handles(limit: usize, visit: impl FnMut(Held)) -> impl HeldV
             (self.visit)(held);
         }
 
-        fn enter_term(&mut self, term: &Rc<crate::ccl::ty::HeldTerm>) -> bool {
+        fn enter_term(&mut self, term: &Rc<HeldTerm>) -> bool {
             let visits = self.terms.entry(Rc::as_ptr(term)).or_default();
             if *visits == self.limit {
                 return false;
@@ -344,6 +345,11 @@ pub(in crate::ccl::infer) fn has_solver_handles(ty: &Type) -> bool {
 /// enters every part a walk reports; at each capability value and each ordering requirement it
 /// first asks the rewriter for a replacement.
 pub trait HeldRewriter {
+    /// The type binders and definitions in scope for a rewrite that reads them.
+    fn type_scope(&mut self) -> Option<&mut HeldTypeScope> {
+        None
+    }
+
     /// Replace a whole type payload without descending into the replacement.
     fn replace_type(&mut self, _ty: &Type) -> Option<Type> {
         None
@@ -411,6 +417,32 @@ pub trait HeldRewriter {
     fn held_term(&mut self, held: &mut dyn TermHolder) -> bool;
 }
 
+/// The lexical definitions available at a position in a type.
+#[derive(Default)]
+pub struct HeldTypeScope {
+    depth: u32,
+    /// The depth of each definition, outermost first.
+    definitions: Vec<LetReadDefinition>,
+}
+
+impl HeldTypeScope {
+    pub(super) fn reads(&self) -> impl Iterator<Item = (&Name, &Rc<HeldTerm>, u32)> + Clone {
+        self.definitions
+            .iter()
+            .map(|(name, definition, depth)| (name, definition, self.depth - depth))
+    }
+}
+
+fn rewrite_beneath_type_binders(ty: &mut Type, m: &mut dyn HeldRewriter, count: u32) -> bool {
+    let Some(scope) = m.type_scope() else {
+        return ty.rewrite_held(m);
+    };
+    scope.depth += count;
+    let changed = ty.rewrite_held(m);
+    m.type_scope().expect("one type scope per rewrite").depth -= count;
+    changed
+}
+
 /// Rewrite one held-term slot, reporting a cache hit that repoints it as a change. Callers
 /// rewriting a copy of a containing value need to install that copy even on such a hit.
 pub(crate) fn rewrite_held_term(
@@ -418,8 +450,18 @@ pub(crate) fn rewrite_held_term(
     held: &mut dyn TermHolder,
     rewrite: impl FnOnce(&mut TypedExpr) -> bool,
 ) -> bool {
+    rewrite_held_term_in(memo, &(), held, rewrite)
+}
+
+/// The same rewrite under a context that changes the meaning of a held term.
+pub(crate) fn rewrite_held_term_in<C: Clone + PartialEq>(
+    memo: &crate::ccl::ccl_utils::PredMemo<C>,
+    context: &C,
+    held: &mut dyn TermHolder,
+    rewrite: impl FnOnce(&mut TypedExpr) -> bool,
+) -> bool {
     let before = Rc::as_ptr(held.held());
-    memo.rebuild(held, &(), rewrite) || before != Rc::as_ptr(held.held())
+    memo.rebuild(held, context, rewrite) || before != Rc::as_ptr(held.held())
 }
 
 /// A value that can hold handles to a typing run's state.
@@ -643,7 +685,7 @@ impl HoldsSolverState for Type {
             changed |= fun_kind.rewrite_held(m);
             changed |= capabilities.rewrite_held(m);
             changed |= domain.rewrite_held(m);
-            changed |= codomain.rewrite_held(m);
+            changed |= rewrite_beneath_type_binders(codomain, m, 1);
             return m.finish_type(self) || changed;
         }
         match self {
@@ -653,6 +695,35 @@ impl HoldsSolverState for Type {
             }
             Type::Refinement(_, refinements) => {
                 refinements.rewrite_each(|_, refinement| changed |= m.held_term(refinement))
+            }
+            Type::Let(held) if m.type_scope().is_some() => {
+                let held = Rc::make_mut(held);
+                changed |= m.held_term(held);
+                let scope = m.type_scope().expect("one type scope per rewrite");
+                scope.definitions.push((
+                    held.name.clone(),
+                    Rc::clone(&held.definition),
+                    scope.depth,
+                ));
+                changed |= held.body.rewrite_held(m);
+                m.type_scope()
+                    .expect("one type scope per rewrite")
+                    .definitions
+                    .pop();
+                return m.finish_type(self) || changed;
+            }
+            Type::DepTuple(components) if m.type_scope().is_some() => {
+                for (i, (_, ty)) in components.iter_mut().enumerate() {
+                    changed |= rewrite_beneath_type_binders(ty, m, i as u32);
+                }
+                return m.finish_type(self) || changed;
+            }
+            Type::Family { binders, body } if m.type_scope().is_some() => {
+                for (_, ty) in binders.iter_mut() {
+                    changed |= ty.rewrite_held(m);
+                }
+                changed |= rewrite_beneath_type_binders(body, m, binders.len() as u32);
+                return m.finish_type(self) || changed;
             }
             _ => {
                 for held in self.held_terms_mut() {
@@ -865,7 +936,7 @@ impl HoldsSolverState for TypedExpr {
 
 /// The terms `ty` holds at its own node: a refinement's predicates, a projection's sum, a
 /// family's arguments.
-fn held_terms_here(ty: &Type) -> impl Iterator<Item = &Rc<crate::ccl::ty::HeldTerm>> {
+fn held_terms_here(ty: &Type) -> impl Iterator<Item = &Rc<HeldTerm>> {
     let predicates = match ty {
         Type::Refinement(_, refinements) => Some(refinements.iter().map(|r| &r.predicate)),
         _ => None,
@@ -881,7 +952,7 @@ mod tests {
     #[test]
     fn handle_visits_preserve_saturated_counts_through_shared_terms() {
         use crate::ccl::Refinement;
-        use crate::ccl::ty::HeldTerm;
+        use HeldTerm;
 
         let solver = &mut super::super::Solver::new();
         let shared = InferVar::fresh(solver, 1);
@@ -983,7 +1054,7 @@ mod tests {
             ))]))),
             domain: Box::new(Type::refined_one(
                 Type::Base(BaseType::Int),
-                Refinement::born(crate::ccl::ty::HeldTerm::new(pred)),
+                Refinement::born(HeldTerm::new(pred)),
             )),
             codomain: Box::new(Type::Fun {
                 binder: FunBinder::None,

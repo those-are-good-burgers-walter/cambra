@@ -9604,6 +9604,33 @@ pub(crate) fn alpha_eq(a: &Type, b: &Type) -> bool {
 /// binders it is raised by.
 pub(crate) type LetReadDefinition = (crate::ccl::Name, Rc<HeldTerm>, u32);
 
+/// Compare two terms in one type scope, reading definitions at their distance
+/// from the terms' position.
+pub(crate) fn eq_term_reading<'d>(
+    a: &TypedExpr,
+    b: &TypedExpr,
+    definitions: impl Iterator<Item = (&'d crate::ccl::Name, &'d Rc<HeldTerm>, u32)> + Clone,
+) -> bool {
+    let depth = definitions.clone().map(|(_, _, by)| by).max().unwrap_or(0);
+    let definitions: Vec<_> = definitions
+        .map(|(name, term, by)| (name.clone(), term, depth - by))
+        .collect();
+    cmp_term_modulo_ty_slots_go(
+        a,
+        b,
+        &mut TermEq {
+            names: BinderNames::Alpha,
+            definitions: Some(&|_| None),
+            left_lets: definitions.clone(),
+            right_lets: definitions,
+            left_depth: depth,
+            right_depth: depth,
+            ..TermEq::default()
+        },
+    )
+    .is_eq()
+}
+
 /// Whether `a` and `b` are alpha-equivalent, where each side's held terms read the definitions
 /// its reads give, each by its binder, the definition and the binders it is raised by there
 /// ([`TermHasher::reading`] hashes them alike).
