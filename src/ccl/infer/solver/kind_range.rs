@@ -1,7 +1,7 @@
 //! Read a witness range from the kind graph. Compaction and specialization keys
 //! fold the same evidence with different operations.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::Solver;
@@ -21,7 +21,8 @@ pub(super) fn fold<T>(
     mut merge: impl FnMut(&mut Solver, bool, T, T) -> T,
 ) -> Option<T> {
     let mut walk = Walk {
-        seen: HashSet::new(),
+        seen: HashMap::new(),
+        active: HashSet::new(),
         leaf: &mut leaf,
         merge: &mut merge,
     };
@@ -29,7 +30,9 @@ pub(super) fn fold<T>(
 }
 
 struct Walk<'a, L, M> {
-    seen: HashSet<FunKindVarId>,
+    seen: HashMap<FunKindVarId, Vec<Subst>>,
+    /// Break cycles along a path, including cycles whose frames change on each traversal.
+    active: HashSet<FunKindVarId>,
     leaf: &'a mut L,
     merge: &'a mut M,
 }
@@ -46,12 +49,21 @@ where
         position: usize,
         subst: &Subst,
     ) -> Option<T> {
-        if !self.seen.insert(kind.uid) {
+        if self.active.contains(&kind.uid) {
             return None;
         }
         let subst = &*subst.binders_in(&kind.telescope);
-        self.edges(solver, kind, position, subst, true)
-            .or_else(|| self.edges(solver, kind, position, subst, false))
+        let frames = self.seen.entry(kind.uid).or_default();
+        if frames.contains(subst) {
+            return None;
+        }
+        frames.push(subst.clone());
+        self.active.insert(kind.uid);
+        let result = self
+            .edges(solver, kind, position, subst, true)
+            .or_else(|| self.edges(solver, kind, position, subst, false));
+        self.active.remove(&kind.uid);
+        result
     }
 
     fn edges(
@@ -124,5 +136,60 @@ mod tests {
             read(solver),
             Some(TypeKind::Enumerated(vec![Type::UIntRange(2)]))
         );
+    }
+
+    #[test]
+    fn a_witness_range_is_read_at_each_distinct_lexical_view() {
+        use crate::ccl::ty::HeldTerm;
+        use crate::ccl::{BaseType, Expr, Name, Refinement};
+        use std::collections::BTreeSet;
+
+        let solver = &mut Solver::new();
+        let original = Name::fresh("original");
+        let left = Name::fresh("left");
+        let right = Name::fresh("right");
+        let source = FunKindVar::fresh(solver, 0, &Telescope::empty().extended(original.clone()));
+        let target = FunKindVar::fresh(
+            solver,
+            0,
+            &Telescope::empty().entered([left.clone(), right.clone()]),
+        );
+        let condition = Expr::var(original.clone()).with_ty(Type::Base(BaseType::Bool));
+        let candidate = Type::refined(
+            Type::UIntRange(4),
+            Refinement::born(HeldTerm::new(condition)).into(),
+        );
+        let range = TypeKind::Enumerated(vec![candidate]);
+        source.record(
+            solver,
+            FunKind::Data(Some(Rc::new(vec![Witness::mint(range)]))),
+            true,
+        );
+        for name in [left.clone(), right.clone()] {
+            target.record_under(
+                solver,
+                FunKind::Var(Rc::clone(&source)),
+                true,
+                Subst::rename(original.clone(), name),
+            );
+        }
+        let domains = fold(
+            solver,
+            &target,
+            0,
+            &Subst::id(),
+            |_, kind, frame| {
+                frame.names_after(
+                    kind.children()
+                        .iter()
+                        .flat_map(crate::ccl::subst::type_free_vars),
+                )
+            },
+            |_, _, mut a, b| {
+                a.extend(b);
+                a
+            },
+        );
+        assert_eq!(domains, Some(BTreeSet::from([left, right])));
     }
 }
