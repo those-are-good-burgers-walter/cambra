@@ -324,6 +324,8 @@ pub struct Solver {
         Vec<Vec<crate::ccl::infer::solver::coalesce::PendingMembership>>,
     /// Types of lexical indices, keyed by their uniquified binder names.
     pub(crate) binder_domains: HashMap<crate::ccl::Name, Type>,
+    /// Transparent definitions available when a scheme quantifies its lexical binders.
+    pub(crate) binder_definitions: HashMap<crate::ccl::Name, Rc<crate::ccl::ty::HeldTerm>>,
     /// The variables whose sums are being read, so a cycle through them answers no
     /// (`compact`'s `projects_a_uint_range`).
     pub(crate) reading_sums: HashSet<InferVarId>,
@@ -562,6 +564,7 @@ impl Solver {
             suspended_memberships: SuspendedMemberships::default(),
             pending_memberships: Vec::new(),
             binder_domains: Default::default(),
+            binder_definitions: Default::default(),
             reading_sums: Default::default(),
             closed_atoms: HashMap::new(),
             transport_memo: None,

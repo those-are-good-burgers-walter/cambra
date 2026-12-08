@@ -3609,13 +3609,16 @@ impl Project<'_> {
     }
 
     fn binder(&mut self, name: &Name) -> Type {
-        let domain = self
-            .solver
+        let domain = self.binder_domain(name);
+        self.ty(&domain)
+    }
+
+    fn binder_domain(&self, name: &Name) -> Type {
+        self.solver
             .binder_domains
             .get(name)
             .unwrap_or_else(|| panic!("no type recorded for scheme binder {name:?}"))
-            .clone();
-        self.ty(&domain)
+            .clone()
     }
 
     fn kind(&mut self, k: &Rc<FunKindVar>) -> Rc<FunKindVar> {
@@ -3922,7 +3925,11 @@ impl Project<'_> {
                 active.insert(name.clone()),
                 "a lexical index cannot be recursively typed"
             );
-            let domain = project.binder(&name);
+            let mut domain = project.binder_domain(&name);
+            if let Some(definition) = project.solver.binder_definitions.get(&name).cloned() {
+                domain = super::smt::retain_definition(domain, &definition);
+            }
+            let domain = project.ty(&domain);
             for dependency in project.names.in_type(&domain, EVERY_READ) {
                 enter(project, dependency, active, entered, ordered);
             }
