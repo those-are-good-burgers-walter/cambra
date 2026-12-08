@@ -4089,13 +4089,22 @@ mod tests {
             "},
             "call",
         );
-        let Type::Fun { codomain, .. } = &poly.body else {
+        let Type::Fun {
+            domain, codomain, ..
+        } = &poly.body
+        else {
             panic!("expected a function");
         };
         let Type::FamilyApp(result) = codomain.former() else {
             panic!("expected the result of applying the callback, got {codomain:?}");
         };
         assert_eq!(result.args.len(), 1, "{poly:?}");
+        let callback = domain
+            .component_type(0, |_, _| {
+                unreachable!("the first component has no earlier binders")
+            })
+            .expect("the first parameter of call");
+        assert!(matches!(callback, Type::Fun { .. }), "{poly:?}");
     }
 
     #[test]

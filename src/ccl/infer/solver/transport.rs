@@ -83,6 +83,29 @@ impl Side {
         }
     }
 
+    /// Visit a scheme's covariant and contravariant positions. A function domain is
+    /// contravariant once its kind is known compute. A nested scheme has its own positions.
+    pub(super) fn walk_scheme_positions(
+        self,
+        solver: &Solver,
+        ty: &Type,
+        visit: &mut impl FnMut(&Type, Side),
+    ) {
+        if self == Self::Both || matches!(ty, Type::Poly(_)) {
+            return;
+        }
+        visit(ty, self);
+        ty.walk_positions(&mut |role, child| {
+            if let (TypePosition::FunctionDomain, Type::Fun { fun_kind, .. }) = (role, ty)
+                && fun_kind.resolved_in(solver) != crate::ccl::ty::KindPin::Compute
+            {
+                return;
+            }
+            self.at_position(solver, ty, role, child)
+                .walk_scheme_positions(solver, child, visit);
+        });
+    }
+
     /// The directions a proxy for this side is related to its original in.
     pub(crate) fn directions(self) -> &'static [bool] {
         match self {

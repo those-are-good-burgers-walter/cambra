@@ -2114,6 +2114,7 @@ pub(super) fn generalize(
     }
     retain_used_definitions(&mut poly, &defined);
     project_result_bound(project.solver, definition, &generated, &mut poly);
+    project_unscoped_body_bounds(project.solver, definition, &generated, &mut poly);
     clauses::generalize(project.solver, definition, &mut poly);
     minimize_capability_relations(&mut poly);
     retain_used_barrier_binders(&mut poly);
@@ -2167,6 +2168,64 @@ pub(super) fn generalize(
     poly
 }
 
+fn projection_parameter_at(ty: &Type) -> Option<(&TypeParam, &[crate::ccl::ty::FamilyArg])> {
+    match ty {
+        Type::Param(parameter) => Some((parameter, &[])),
+        Type::FamilyApp(app) => Some((&app.param, &app.args)),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct BodyProjectionReads {
+    types: HashMap<TypeParamId, usize>,
+    kinds: HashMap<FunKindVarId, usize>,
+    terms: HashSet<*const HeldTerm>,
+}
+
+impl BodyProjectionReads {
+    /// The parameter occurs once in the body or result chain and once in its bound.
+    /// The bound supplies its kind, so the original binding to that kind can go too.
+    fn can_replace(&self, binding: &TypeParameterBinding, bound: &Type) -> bool {
+        let kind = &binding.kind;
+        if self.types.get(&binding.parameter) != Some(&2)
+            || self.kinds.get(&kind.uid) != Some(&2)
+            || !binding.witness_scopes.is_empty()
+            || !kind.is_quantified()
+            || kind.has_quantified_names()
+            || kind.binders_of().is_some()
+        {
+            return false;
+        }
+        let pin = kind.quantified_pin();
+        if pin == KindPin::Unpinned {
+            return true;
+        }
+        let replacement = match bound.fun_kind_of() {
+            Some(crate::ccl::FunKind::Compute) => KindPin::Compute,
+            Some(crate::ccl::FunKind::Data(None)) => KindPin::Plain,
+            _ => return false,
+        };
+        pin.join(replacement.clone()) == replacement
+    }
+}
+
+impl HeldVisitor for BodyProjectionReads {
+    fn held(&mut self, held: Held) {
+        if let Held::FunKind(kind) = held {
+            *self.kinds.entry(kind.binders_owner().uid).or_default() += 1;
+        }
+    }
+    fn type_node(&mut self, ty: &Type) {
+        if let Some((parameter, _)) = projection_parameter_at(ty) {
+            *self.types.entry(parameter.id).or_default() += 1;
+        }
+    }
+    fn enter_term(&mut self, term: &Rc<HeldTerm>) -> bool {
+        self.terms.insert(Rc::as_ptr(term))
+    }
+}
+
 /// A compute result can take its sole lower type through each unobserved parameter.
 fn project_result_bound(
     solver: &mut Solver,
@@ -2178,14 +2237,6 @@ fn project_result_bound(
     use crate::ccl::ty::{FunKind, TypeLet, cmp_type_for_term};
     use crate::ccl::{Ids, TypedExprNode};
 
-    fn parameter_at(ty: &Type) -> Option<(&TypeParam, &[crate::ccl::ty::FamilyArg])> {
-        match ty {
-            Type::Param(parameter) => Some((parameter, &[])),
-            Type::FamilyApp(app) => Some((&app.param, &app.args)),
-            _ => None,
-        }
-    }
-
     let Type::Fun {
         fun_kind: FunKind::Compute,
         binder,
@@ -2196,33 +2247,13 @@ fn project_result_bound(
     else {
         return;
     };
-    if !parameter_at(TypeLet::peel(codomain).1).is_some_and(|(p, _)| generated.contains(&p.id)) {
+    if !projection_parameter_at(TypeLet::peel(codomain).1)
+        .is_some_and(|(p, _)| generated.contains(&p.id))
+    {
         return;
     }
 
-    #[derive(Default)]
-    struct Reads {
-        types: HashMap<TypeParamId, usize>,
-        kinds: HashMap<FunKindVarId, usize>,
-        terms: HashSet<*const HeldTerm>,
-    }
-    impl HeldVisitor for Reads {
-        fn held(&mut self, held: Held) {
-            if let Held::FunKind(kind) = held {
-                *self.kinds.entry(kind.binders_owner().uid).or_default() += 1;
-            }
-        }
-        fn type_node(&mut self, ty: &Type) {
-            if let Some((parameter, _)) = parameter_at(ty) {
-                *self.types.entry(parameter.id).or_default() += 1;
-            }
-        }
-        fn enter_term(&mut self, term: &Rc<HeldTerm>) -> bool {
-            self.terms.insert(Rc::as_ptr(term))
-        }
-    }
-
-    let mut reads = Reads::default();
+    let mut reads = BodyProjectionReads::default();
     poly.walk_held(&mut reads);
     let mut bounds: HashMap<_, _> = poly
         .subtypes
@@ -2230,7 +2261,7 @@ fn project_result_bound(
         .enumerate()
         .filter(|(_, premise)| !premise.defines_family)
         .filter_map(|(index, premise)| {
-            let (parameter, indices) = parameter_at(&premise.upper)?;
+            let (parameter, indices) = projection_parameter_at(&premise.upper)?;
             Some((parameter.id, (index, premise, indices)))
         })
         .collect();
@@ -2248,30 +2279,22 @@ fn project_result_bound(
 
     loop {
         let (lets, result_body) = TypeLet::peel(&result);
-        let Some((parameter, args)) = parameter_at(result_body) else {
+        let Some((parameter, args)) = projection_parameter_at(result_body) else {
             break;
         };
         let id = parameter.id;
         let Some(binding) = bindings.get(&id) else {
             break;
         };
-        let kind = &binding.kind;
-        // The head occurs only in the result chain and as the upper endpoint of its own bound.
-        // Its kind occurs only in the declaration and the binding to that head.
-        if !generated.contains(&id)
-            || barriers.contains(&id)
-            || reads.types.get(&id) != Some(&2)
-            || reads.kinds.get(&kind.uid) != Some(&2)
-            || !binding.witness_scopes.is_empty()
-            || !kind.is_quantified()
-            || kind.has_quantified_names()
-            || kind.binders_of().is_some()
-        {
+        if !generated.contains(&id) || barriers.contains(&id) {
             break;
         }
         let Some((position, premise, indices)) = bounds.remove(&id) else {
             break;
         };
+        if !reads.can_replace(binding, &premise.lower) {
+            break;
+        }
         let scope = premise
             .context
             .as_deref()
@@ -2292,18 +2315,6 @@ fn project_result_bound(
         {
             break;
         }
-        let pin = kind.quantified_pin();
-        if pin != KindPin::Unpinned {
-            let producer = match premise.lower.fun_kind_of() {
-                Some(FunKind::Compute) => KindPin::Compute,
-                Some(FunKind::Data(None)) => KindPin::Plain,
-                _ => break,
-            };
-            if pin.join(producer.clone()) != producer {
-                break;
-            }
-        }
-
         let producer = premise.context.as_ref().map_or_else(
             || premise.lower.clone(),
             |scope| {
@@ -2333,7 +2344,7 @@ fn project_result_bound(
         result = next;
         removed_bounds.insert(position);
         removed_parameters.insert(id);
-        removed_kinds.insert(kind.uid);
+        removed_kinds.insert(binding.kind.uid);
     }
     if removed_parameters.is_empty() {
         return;
@@ -2357,6 +2368,107 @@ fn project_result_bound(
     poly.function_kinds
         .parameters
         .retain(|parameter| !removed_kinds.contains(&parameter.uid));
+}
+
+/// A body parameter used on one side can take its sole bound on that side.
+fn project_unscoped_body_bounds(
+    solver: &Solver,
+    definition: &Telescope,
+    generated: &HashSet<TypeParamId>,
+    poly: &mut PolyType,
+) {
+    use super::transport::Side;
+
+    if poly.subtypes.is_empty() {
+        return;
+    }
+    let mut positions = HashMap::new();
+    Side::Pos.walk_scheme_positions(solver, &poly.body, &mut |ty, side| {
+        if let Type::Param(p) = ty {
+            positions.insert(p.id, side);
+        }
+    });
+    let is_candidate =
+        |p: &TypeParam, side| generated.contains(&p.id) && positions.get(&p.id) == Some(&side);
+    let offered: Vec<_> = poly
+        .subtypes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, relation)| {
+            if relation.context.is_some() || relation.defines_family {
+                return None;
+            }
+            match (&relation.lower, &relation.upper) {
+                (Type::Param(p), upper) if is_candidate(p, Side::Neg) => Some((i, p.id, upper)),
+                (lower, Type::Param(p)) if is_candidate(p, Side::Pos) => Some((i, p.id, lower)),
+                _ => None,
+            }
+        })
+        .collect();
+    if offered.is_empty() {
+        return;
+    }
+    let mut reads = BodyProjectionReads::default();
+    poly.walk_held(&mut reads);
+    let bindings: HashMap<_, _> = poly
+        .function_kinds
+        .bindings
+        .iter()
+        .map(|b| (b.parameter, b))
+        .collect();
+    let declarations: HashMap<_, _> = poly.params.iter().map(|p| (p.param.id, p)).collect();
+    let barriers: HashSet<_> = poly.result_barriers.iter().map(|b| b.parameter).collect();
+    let mut projected = HashMap::new();
+    let mut kind_ids = HashSet::new();
+    let mut premises = HashSet::new();
+    for (index, id, bound) in offered {
+        let Some(binding) = bindings.get(&id) else {
+            continue;
+        };
+        let declaration = declarations[&id];
+        if barriers.contains(&id)
+            || !reads.can_replace(binding, bound)
+            || !matches!(declaration.kind, crate::ccl::ty::TypeKind::Type)
+            || !declaration.lower.is_empty()
+            || !declaration.upper.is_empty()
+            || !binding.indices.is_empty()
+            || !crate::ccl::ty::witness_references(bound).is_empty()
+            || !crate::ccl::subst::type_free_vars(bound)
+                .iter()
+                .all(|name| definition.contains(name))
+        {
+            continue;
+        }
+        projected.insert(id, bound.clone());
+        kind_ids.insert(binding.kind.uid);
+        premises.insert(index);
+    }
+    if projected.is_empty() {
+        return;
+    }
+    fn replace(ty: &mut Type, projected: &HashMap<TypeParamId, Type>) {
+        if let Type::Param(p) = ty
+            && let Some(value) = projected.get(&p.id)
+        {
+            *ty = value.clone();
+        } else if !matches!(ty, Type::Poly(_)) {
+            ty.walk_children_mut(|child| replace(child, projected));
+        }
+    }
+    replace(&mut poly.body, &projected);
+    let mut i = 0;
+    poly.subtypes.retain(|_| {
+        let retained = !premises.contains(&i);
+        i += 1;
+        retained
+    });
+    poly.params.retain(|p| !projected.contains_key(&p.param.id));
+    poly.function_kinds
+        .bindings
+        .retain(|b| !projected.contains_key(&b.parameter));
+    poly.function_kinds
+        .parameters
+        .retain(|k| !kind_ids.contains(&k.uid));
 }
 
 fn retain_used_barrier_binders(poly: &mut PolyType) {
@@ -5288,8 +5400,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn projecting_a_result_preserves_the_collection_types_a_caller_can_demand() {
+    #[rstest::rstest]
+    #[case::result(false)]
+    #[case::argument(true)]
+    fn replacing_a_sole_bound_preserves_the_types_a_caller_can_use(#[case] argument: bool) {
         use crate::ccl::infer::solver::constrain::constrain_subtype_premise;
         use crate::ccl::infer::solver::smt::NoScope;
         use crate::ccl::ty::{PolyParam, TypeKind};
@@ -5297,10 +5411,17 @@ mod tests {
         let scope = Telescope::empty();
         let int = Type::Base(BaseType::Int);
         let uint = Type::Base(BaseType::UInt);
-        let parameter = TypeParam::opened_family("Result", 1, None, None, Vec::new());
-        let result = Type::Param(Rc::clone(&parameter));
+        let parameter = TypeParam::opened_family("T", 1, None, None, Vec::new());
+        let place = Type::Param(Rc::clone(&parameter));
         let kind = FunKindVar::quantified(1, scope.clone(), KindPin::Plain, Vec::new(), None);
-        let scheme = PolyScheme::poly(0, Type::fun(int.clone(), result.clone()));
+        let signature = |ty| {
+            if argument {
+                Type::fun(ty, int.clone())
+            } else {
+                Type::fun(int.clone(), ty)
+            }
+        };
+        let scheme = PolyScheme::poly(0, signature(place.clone()));
         let mut original = (*scheme.polymorphic).clone();
         original.params.push(PolyParam {
             param: Rc::clone(&parameter),
@@ -5316,19 +5437,30 @@ mod tests {
             indices: Vec::new(),
             witness_scopes: Vec::new(),
         });
-        original.subtypes.push(SubtypeRequirement::new(
-            Type::data_fun(Type::UIntRange(3), Type::UIntRange(2)),
-            result.clone(),
-        ));
+        let bound = Type::data_fun(Type::UIntRange(3), Type::UIntRange(2));
+        original.subtypes.push(if argument {
+            SubtypeRequirement::new(place.clone(), bound)
+        } else {
+            SubtypeRequirement::new(bound, place.clone())
+        });
         let generated = HashSet::from([parameter.id]);
+        let project = |poly: &mut PolyType| {
+            let mut solver = Solver::new();
+            if argument {
+                project_unscoped_body_bounds(&solver, &scope, &generated, poly);
+            } else {
+                project_result_bound(&mut solver, &scope, &generated, poly);
+            }
+        };
         let mut reduced = original.clone();
-        project_result_bound(&mut Solver::new(), &scope, &generated, &mut reduced);
+        project(&mut reduced);
         assert!(reduced.params.is_empty() && reduced.subtypes.is_empty());
         assert!(reduced.function_kinds.parameters.is_empty());
         for (label, poly) in [("original", &original), ("projected", &reduced)] {
             for (keys, element, fits) in [
                 (3, Type::UIntRange(2), true),
-                (3, uint.clone(), true),
+                (3, uint.clone(), !argument),
+                (3, Type::UIntRange(1), argument),
                 (2, uint.clone(), false),
                 (3, int.clone(), false),
             ] {
@@ -5350,8 +5482,7 @@ mod tests {
                     )
                     .unwrap();
                 }
-                let demanded =
-                    Type::fun(int.clone(), Type::data_fun(Type::UIntRange(keys), element));
+                let demanded = signature(Type::data_fun(Type::UIntRange(keys), element));
                 assert_eq!(
                     constrain_subtype(solver, &use_.ty, &demanded, &mut ConstrainCache::new())
                         .is_ok(),
@@ -5361,14 +5492,16 @@ mod tests {
             }
         }
 
-        // If another requirement reads the result, choosing the lower bound
+        // If another requirement reads the parameter, choosing the sole bound
         // for it could change whether that requirement is satisfied.
-        original.subtypes.push(SubtypeRequirement::new(
-            result,
-            Type::data_fun(Type::UIntRange(3), uint),
-        ));
+        let other_bound = Type::data_fun(Type::UIntRange(3), uint);
+        original.subtypes.push(if argument {
+            SubtypeRequirement::new(other_bound, place)
+        } else {
+            SubtypeRequirement::new(place, other_bound)
+        });
         let observed = original.clone();
-        project_result_bound(&mut Solver::new(), &scope, &generated, &mut original);
+        project(&mut original);
         assert_eq!(original, observed);
     }
 

@@ -810,15 +810,23 @@ lower bound can take that bound as its type. In
 `A <: B₁, ... , A <: Bₙ`. Dually a single upper bound can supply the variable.
 The variable and its representative must have the same level, telescope and witness
 scope, and the representative must continue to reach the variable's kind constraints.
-Every occurrence other than an ordinary identity-frame edge keeps the variable in the
-graph. The elimination rewrites the endpoints of the remaining edges and conjoins their
-records. Generalization does not choose a solution for a parameter visible to a caller.
+Every occurrence other than an ordinary identity-frame edge keeps the variable in that
+graph reduction. The elimination rewrites the endpoints of the remaining edges and conjoins
+their records.
 
 The remaining type variables become parameters. A variable under value binders becomes a
 family over their index types. The residual subtype graph reduces to a basis with the same
 reachability within each context. Trait requirements state the actual operand and associated
 types, not the candidates that were narrowed to answer them. Kinding premises state a type and
 its required kind. Generalization reads the checked graph, not the definition's expressions.
+
+A generated type parameter that occurs once in a contravariant position in the scheme's body
+and has only an unconditional upper bound can be replaced there by that bound. Every argument
+admitted by some instantiation of the parameter is admitted by the upper bound, and the upper
+bound itself is a valid instantiation. A covariant position uses a sole lower bound by the dual
+rule. The replacement covers the parameter's function kind and reads only names in the
+definition's scope. A kind constraint or witness placement that needs the original parameter
+keeps it in the scheme.
 
 A binding's scheme holds a `PolyType`. Each subtype premise holds a lower and an upper `Type`.
 A pointwise premise binds its indices once over both endpoints. The comparison can use facts

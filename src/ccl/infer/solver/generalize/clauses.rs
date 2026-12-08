@@ -11,9 +11,7 @@ use crate::ccl::capabilities::{
 };
 use crate::ccl::ccl_utils::PredMemo;
 use crate::ccl::infer_var::Telescope;
-use crate::ccl::ty::{
-    HeldTerm, KindPin, PolyParam, PolyType, TermHolder, TypeParam, TypeParamId, TypePosition,
-};
+use crate::ccl::ty::{HeldTerm, PolyParam, PolyType, TermHolder, TypeParam, TypeParamId};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -52,29 +50,16 @@ fn ports(capabilities: &Capabilities) -> Option<Ports> {
 }
 
 fn positions(solver: &Solver, ty: &Type, side: Side, out: &mut Vec<Position>) {
-    if matches!(ty, Type::Poly(_)) {
-        return;
-    }
-    if let Type::Fun { capabilities, .. } = ty
-        && let Some(ports) = ports(capabilities)
-        && side != Side::Both
-    {
-        out.push(Position {
-            ports,
-            side,
-            exact: false,
-        });
-    }
-    ty.walk_positions(&mut |role, child| {
-        let side = match (role, ty) {
-            (TypePosition::FunctionDomain, Type::Fun { fun_kind, .. })
-                if fun_kind.resolved_in(solver) != KindPin::Compute =>
-            {
-                Side::Both
-            }
-            _ => side.at_position(solver, ty, role, child),
-        };
-        positions(solver, child, side, out);
+    side.walk_scheme_positions(solver, ty, &mut |ty, side| {
+        if let Type::Fun { capabilities, .. } = ty
+            && let Some(ports) = ports(capabilities)
+        {
+            out.push(Position {
+                ports,
+                side,
+                exact: false,
+            });
+        }
     });
 }
 
