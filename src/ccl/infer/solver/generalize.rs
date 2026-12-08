@@ -2927,7 +2927,9 @@ fn projected_type_aliases(
                             });
                     }
                     if frame.is_id() {
-                        scopes == anchor_scopes
+                        // The equality already holds. Its defining type can read any witness
+                        // available to the family, even if it uses fewer of those scopes.
+                        anchor_scopes.iter().all(|scope| scopes.contains(scope))
                     } else if bindings[&id].indices.is_empty() {
                         false
                     } else {
@@ -8205,6 +8207,40 @@ mod tests {
             poly.function_kinds.parameters.len(),
             usize::from(reads_kind)
         );
+    }
+
+    #[test]
+    fn a_family_can_take_a_closed_type_under_an_unused_witness_scope() {
+        use crate::ccl::infer_var::WitnessScope;
+        use crate::ccl::ty::{FunKind, TypeKind, Witness};
+
+        let solver = &mut Solver::new();
+        let witness = Witness::mint(TypeKind::Enumerated(vec![Type::UIntRange(3)]));
+        let family = InferVar::fresh(solver, 1);
+        family.place_under(solver, WitnessScope::Binders(vec![*witness.id()]));
+        let element = Type::Base(BaseType::Int);
+        family
+            .bounds_mut(solver)
+            .lower_mut()
+            .push(Bound::conc(element.clone()));
+        family
+            .bounds_mut(solver)
+            .upper_mut()
+            .push(Bound::conc(element.clone()));
+        let collection = |ty| {
+            Type::fun_binding(
+                crate::ccl::FunBinder::None,
+                Type::WitnessRef(*witness.id()),
+                ty,
+                FunKind::Data(Some(vec![witness.clone()].into())),
+            )
+        };
+        let poly = PolyScheme::poly(0, Type::Tuple(vec![collection(Type::Infer(family))]))
+            .generalize(solver)
+            .polymorphic;
+        assert!(poly.params.is_empty());
+        assert!(poly.subtypes.is_empty());
+        assert_eq!(poly.body, Type::Tuple(vec![collection(element)]));
     }
 
     #[test]

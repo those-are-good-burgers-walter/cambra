@@ -1565,7 +1565,8 @@ A strongly connected component of comparisons establishes equality of its types 
 component's typed indices. Generalization uses the same graph for finding definitions and reducing
 subtype premises. A parameter can take another type in its component as its definition when the
 equality holds at all of its declared indices. A parameter with no indices needs an equality in
-the ambient telescope. A witness elimination on a
+the ambient telescope. In an identity frame each witness scope of the defining type must also be in
+the family's scope. A witness elimination on a
 dependent view must discharge every witness the view can read. When the view has no enclosing
 witness scope, a projection through the outer collection uses the witnesses carried by that
 collection's value. The kind component must admit the projection described below, or the
