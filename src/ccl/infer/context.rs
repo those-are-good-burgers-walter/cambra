@@ -3037,14 +3037,15 @@ impl InferCtx {
     }
 
     /// A deferred result refinement reads the value that reached this operand.
-    /// Carry atomic scope exits into the copy while those definitions are in scope.
+    /// Read atomic A-normalization temporaries as their definitions. Source bindings keep
+    /// their names until the refinement leaves their scope, as ordinary value reads do.
     fn copy_refinement_operand(&mut self, operand: &Expr) -> Expr {
         use crate::ccl::free_names::{VALUE_READS, names};
 
         let mut operand = operand.duplicate();
         let mut reads = names(&operand, VALUE_READS);
         for name in self.telescope.iter() {
-            if !reads.contains(name) {
+            if !name.is_anf_temp() || !reads.contains(name) {
                 continue;
             }
             let Some(ScopeExit::Discharge(definition)) =
