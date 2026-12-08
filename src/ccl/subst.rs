@@ -750,7 +750,25 @@ impl Subst {
 
     /// A substitution on term binders alone — the ordinary case, no scope change between
     /// sums.
-    fn of_binders(binders: BTreeMap<Binder, Mapping>) -> Self {
+    fn of_binders(mut binders: BTreeMap<Binder, Mapping>) -> Self {
+        // Record a type-preserving identity application as its argument so repeatedly
+        // transporting a bound cannot build distinct views of the same argument.
+        for mapping in binders.values_mut() {
+            let Mapping::Discharge(term) = mapping else {
+                continue;
+            };
+            let mut value = term.as_ref();
+            while let TypedExprNode::Apply { function, argument } = &value.node
+                && crate::ccl::ccl_utils::is_builtin(function, crate::ccl::Builtin::Id)
+                && value.user_annotation.is_none()
+                && value.ty == argument.ty
+            {
+                value = argument;
+            }
+            if !std::ptr::eq(term.as_ref(), value) {
+                *term = Rc::new(value.clone_preserving_ids());
+            }
+        }
         Subst {
             binders,
             witnesses: BTreeMap::new(),
@@ -7455,6 +7473,28 @@ mod tests {
         assert_eq!(abc, abc2); // associative
         // [k↦x];[x↦z];[z↦5] sends k ↦ 5
         assert_eq!(abc.apply_expr_in(solver, &var("k")), int(5));
+    }
+
+    #[test]
+    fn a_discharge_captures_the_value_of_typed_identity_applications() {
+        let value = TypedExpr::var("x").with_ty(Type::UIntRange(3));
+        let identity = |value: TypedExpr, result: Type| {
+            let function = TypedExpr::builtin(crate::ccl::Builtin::Id)
+                .with_ty(Type::fun(result.clone(), result.clone()));
+            TypedExpr::apply(value, function).with_ty(result)
+        };
+        let at = |value: TypedExpr| Subst::discharge("key", value);
+        let wrapped = identity(
+            identity(value.clone_preserving_ids(), value.ty.clone()),
+            value.ty.clone(),
+        );
+        assert_eq!(at(wrapped), at(value.clone_preserving_ids()));
+
+        let wider = identity(value, Type::Base(crate::ccl::BaseType::UInt));
+        let solver = &mut Solver::new();
+        let read = at(wider.clone_preserving_ids())
+            .apply_expr_in(solver, &TypedExpr::var("key").with_ty(wider.ty.clone()));
+        assert_eq!(read, wider);
     }
 
     #[test]
