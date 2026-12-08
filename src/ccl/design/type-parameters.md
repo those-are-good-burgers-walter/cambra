@@ -831,6 +831,8 @@ keeps it in the scheme.
 A binding's scheme holds a `PolyType`. Each subtype premise holds a lower and an upper `Type`.
 A pointwise premise binds its indices once over both endpoints. The comparison can use facts
 from the index types. An index type may read earlier binders in the premise's telescope.
+A lexical name supplies one index. A result barrier's private-name list scopes its result check.
+A private name indexes a family where a retained constraint or index type reads its value.
 
 A subtype premise may carry a mapping from each endpoint's context into the comparison
 context. The mappings carry discharges, joins, and witness eliminations. The premise includes

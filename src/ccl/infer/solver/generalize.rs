@@ -660,11 +660,17 @@ impl Inventory {
         poly: &PolyType,
     ) -> Self {
         // A lexical binder indexes a type family when a constraint observes its value.
-        // Start with the function's parameters and transparent lets carried by scope exits.
-        // Restore each index read by a retained constraint or index type and walk the dependencies
-        // it brings in. A positional read can name one of the parameters, so keep their indices
-        // when the walk finds one.
+        // Consider the function's parameters, transparent lets carried by scope exits, and
+        // private names checked by its result barriers. Restore each index a retained constraint
+        // or index type reads. A positional read can name one of the parameters, so keep their
+        // indices when the walk finds one.
         let mut omitted = self.let_exits.clone();
+        omitted.extend(
+            self.variables
+                .iter()
+                .filter_map(|v| v.opaque().filter(|_| v.level(solver) > cutoff))
+                .flat_map(|private| private.iter().cloned()),
+        );
         let formals: HashSet<_> = match poly.body.former() {
             Type::Fun { binder, .. } => binder.names().cloned().collect(),
             _ => HashSet::new(),
@@ -725,7 +731,11 @@ impl Inventory {
                 continue;
             }
             if let Held::Infer(v) = &held {
-                if let Some(private) = v.opaque() {
+                // The scheme records its own barrier's private names separately. A
+                // captured barrier still shares its original scope with its definition.
+                if let Some(private) = v.opaque()
+                    && v.level(solver) <= cutoff
+                {
                     out.read_names(private.iter());
                 }
                 out.variables.push(Rc::clone(v));
