@@ -3756,6 +3756,7 @@ pub(super) fn lower_trait_type(
         binders: Vec::new(),
         output_refinement: None,
         at: Some(crate::ccl::infer_var::Origin::Written(span)),
+        obligation_source: None,
     })
 }
 
@@ -4043,6 +4044,7 @@ fn expand_requirement(
                 binders: Vec::new(),
                 output_refinement: None,
                 at: Some(crate::ccl::infer_var::Origin::Written(span)),
+                obligation_source: None,
             }));
             return Ok(());
         }
@@ -4079,6 +4081,7 @@ fn expand_requirement(
         binders: Vec::new(),
         output_refinement: None,
         at: Some(crate::ccl::infer_var::Origin::Written(span)),
+        obligation_source: None,
     }));
     Ok(())
 }

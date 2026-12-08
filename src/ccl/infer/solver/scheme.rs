@@ -4761,6 +4761,7 @@ mod tests {
             binders: vec![(local.clone(), Type::Base(BaseType::Int))],
             output_refinement: None,
             at: None,
+            obligation_source: None,
         });
         let instance = PolyScheme::poly(0, Type::Base(BaseType::Int))
             .with_requires(vec![member])

@@ -4539,7 +4539,16 @@ fn prepare_stated(
 ) -> super::context::TraitDemand {
     ctx.under_binders(binders, |ctx| {
         ctx.with_demand_at(r.at, |ctx| {
-            ctx.prepare_trait_obligation(r.trait_.clone(), node_id, &requested_members(r), None)
+            let demand = ctx.prepare_trait_obligation(
+                r.trait_.clone(),
+                node_id,
+                &requested_members(r),
+                None,
+            );
+            if let Some(source) = r.obligation_source {
+                demand.obligation.inherit_diagnostic_source(source);
+            }
+            demand
         })
     })
 }

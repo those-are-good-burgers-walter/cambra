@@ -3298,6 +3298,9 @@ pub struct TraitRequirement {
     pub binders: Vec<(crate::ccl::Name, Type)>,
     /// The declaration or expression that required the trait, for a diagnostic at a use.
     pub at: Option<crate::ccl::infer_var::Origin>,
+    /// The original inferred trait obligation, for matching diagnostics after replay.
+    /// A written requirement receives its own identity when it becomes an obligation.
+    pub(crate) obligation_source: Option<crate::ccl::infer::solver::traits::TraitObligationId>,
 }
 
 impl PartialEq for TraitRequirement {
@@ -3358,6 +3361,7 @@ impl TraitRequirement {
                 .as_ref()
                 .map(|r| crate::ccl::infer::solver::held::map_type_payloads(r, &mut f)),
             at: self.at,
+            obligation_source: self.obligation_source,
         }
     }
 
@@ -3444,6 +3448,7 @@ impl TraitRequirement {
                 )
             }),
             at: self.at,
+            obligation_source: self.obligation_source,
         }
     }
 
@@ -3513,6 +3518,7 @@ impl TraitRequirement {
                 )
             }),
             at: self.at,
+            obligation_source: self.obligation_source,
         })
     }
 
@@ -12005,6 +12011,7 @@ mod tests {
             ],
             output_refinement: None,
             at: None,
+            obligation_source: None,
         };
         let renamed = [Name::fresh("a"), Name::fresh("b")];
         let r = requirement.with_binders_named(solver, &renamed);

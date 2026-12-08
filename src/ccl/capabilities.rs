@@ -225,6 +225,7 @@ impl Requirement {
                 binders: Vec::new(),
                 output_refinement: None,
                 at: None,
+                obligation_source: None,
             }),
             None,
         )
@@ -290,6 +291,7 @@ impl Requirement {
                 binders: Vec::new(),
                 output_refinement: None,
                 at: None,
+                obligation_source: None,
             }),
             Some(Rc::new(OrderableIfRequiredBy {
                 identity: Rc::new(OrderingIdentity {
@@ -7446,6 +7448,7 @@ mod tests {
                 binders: Vec::new(),
                 output_refinement: None,
                 at: None,
+                obligation_source: None,
             }),
             None,
         );

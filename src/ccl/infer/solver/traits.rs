@@ -1678,9 +1678,9 @@ pub struct TraitObligation {
     /// Stable, globally-unique identity. Freshening clones an obligation once per
     /// instantiation and keys the copy on this.
     pub uid: TraitObligationId,
-    /// The obligation this instantiation copied. An unchanged copy carries the same
-    /// requirement; narrowing its candidates can introduce a different failure.
-    copied_from: Option<Rc<TraitObligation>>,
+    /// The obligation that first established this requirement. Native schemes
+    /// carry its identity without retaining the original solver state.
+    obligation_source: Cell<TraitObligationId>,
     /// The trait being required.
     pub trait_: Trait,
     /// The program's instances, which a reset copy and a condition this obligation mints
@@ -2023,9 +2023,10 @@ impl TraitObligation {
         operator_node_id: provenance::NodeId,
         required_at: crate::ccl::infer_var::Origin,
     ) -> Rc<TraitObligation> {
+        let uid = TraitObligationId(OBLIGATION_COUNTER.fetch_add(1, Ordering::Relaxed));
         Rc::new(TraitObligation {
-            uid: TraitObligationId(OBLIGATION_COUNTER.fetch_add(1, Ordering::Relaxed)),
-            copied_from: None,
+            uid,
+            obligation_source: Cell::new(uid),
             candidates: RefCell::new(candidates),
             table: Rc::clone(table),
             assumptions: RefCell::new(Vec::new()),
@@ -2082,7 +2083,7 @@ impl TraitObligation {
         let _f = provenance::copy_frame("infer.freshen_obligation");
         let copy = Rc::new(TraitObligation {
             uid: TraitObligationId(OBLIGATION_COUNTER.fetch_add(1, Ordering::Relaxed)),
-            copied_from: Some(Rc::clone(original)),
+            obligation_source: Cell::new(original.obligation_source.get()),
             trait_: original.trait_.clone(),
             table: Rc::clone(&original.table),
             candidates: RefCell::new(original.candidates()),
@@ -2149,24 +2150,35 @@ impl TraitObligation {
         )
     }
 
-    /// The earliest copy with the same candidates, before this use narrowed them.
-    fn requirement_source(&self, pos: u8) -> TraitObligationId {
-        let mut source = self;
-        while let Some(parent) = &source.copied_from {
-            let current = source.candidates.borrow();
-            let earlier = parent.candidates.borrow();
-            if current.len() != earlier.len()
-                || !current
-                    .iter()
-                    .zip(earlier.iter())
-                    .all(|(a, b)| Rc::ptr_eq(a, b))
-                || !parent.is_operand_requirement(pos)
-            {
-                break;
-            }
-            source = parent;
+    /// Replaying a premise keeps its source while giving it independent solver state.
+    pub(in crate::ccl::infer) fn inherit_diagnostic_source(&self, source: TraitObligationId) {
+        debug_assert_eq!(self.obligation_source.get(), self.uid);
+        self.obligation_source.set(source);
+    }
+
+    /// The original judgment where it is still present and accepted the same rows.
+    /// A copy narrowed at its use can report a distinct failure at that use.
+    fn requirement_source(
+        &self,
+        position: u8,
+        sources: &HashMap<TraitObligationId, Rc<Self>>,
+    ) -> TraitObligationId {
+        let origin = self.obligation_source.get();
+        let Some(original) = sources.get(&origin) else {
+            return self.uid;
+        };
+        let current = self.candidates.borrow();
+        let earlier = original.candidates.borrow();
+        if current.len() == earlier.len()
+            && current
+                .iter()
+                .zip(earlier.iter())
+                .all(|(a, b)| Rc::ptr_eq(a, b))
+            && original.is_operand_requirement(position)
+        {
+            return origin;
         }
-        source.uid
+        self.uid
     }
 
     /// The variables standing for the trait's associated effect types where a definition leaves
@@ -3116,6 +3128,7 @@ impl TraitObligation {
             binders: Vec::new(),
             output_refinement: self.output_refinement.borrow().clone(),
             at: Some(self.required_at()),
+            obligation_source: Some(self.obligation_source.get()),
         })
     }
 
@@ -4864,6 +4877,7 @@ fn resolve_pass(
     failures: &mut Vec<OperandFailure>,
     reported: &mut HashMap<Vec<(TraitObligationId, u8)>, usize>,
 ) {
+    let original_obligations = std::cell::OnceCell::new();
     for root in vars {
         for place in places_under(solver, root).into_values() {
             if place.reqs.is_empty() {
@@ -4935,10 +4949,18 @@ fn resolve_pass(
                 // Nothing satisfies every requirement, so no argument ever could.
                 [] => {
                     failed.insert(key);
+                    let originals = original_obligations.get_or_init(|| {
+                        let solver = &*solver;
+                        vars.iter()
+                            .flat_map(|var| var.watches(solver))
+                            .filter(|(o, _)| o.uid == o.obligation_source.get())
+                            .map(|(o, _)| (o.uid, Rc::clone(o)))
+                            .collect()
+                    });
                     let mut sources: Vec<_> = place
                         .reqs
                         .iter()
-                        .map(|(o, pos)| (o.requirement_source(*pos), *pos))
+                        .map(|(o, pos)| (o.requirement_source(*pos, originals), *pos))
                         .collect();
                     sources.sort();
                     sources.dedup();
@@ -5749,6 +5771,7 @@ pub fn entailed(
                 binders: Vec::new(),
                 output_refinement: None,
                 at: requirement.at,
+                obligation_source: None,
             };
             entailed(solver, &at_field, assumptions, table)
         });
@@ -6154,6 +6177,7 @@ mod tests {
             effect_assoc: Vec::new(),
             output_refinement: None,
             at: None,
+            obligation_source: None,
         };
         let op = TraitObligation::new(
             trait_,

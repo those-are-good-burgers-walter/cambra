@@ -632,6 +632,7 @@ mod tests {
             effect_assoc: Vec::new(),
             output_refinement: None,
             at: None,
+            obligation_source: None,
         }));
         poly.memberships.push(MembershipRequirement {
             ty: operand,

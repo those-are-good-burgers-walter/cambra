@@ -303,6 +303,7 @@ pub(super) fn inferred_type(
             binders: Vec::new(),
             output_refinement: None,
             at: stated.at,
+            obligation_source: stated.obligation_source,
         };
         let duplicate = requires.iter().position(|r| **r == requirement);
         let mut effect_assoc = Vec::new();
