@@ -1613,14 +1613,66 @@ impl Subst {
     /// ([`Self::discharges_meet`]). Each side's renames invert, so its half of the pair undoes them
     /// before taking its share of the meeting: two copies of one definition rename its binders to
     /// their own, and their discharges meet in the frame both renamed from.
+    /// One view can also already be an instance of the other ([`Self::transport_discharge_to`]).
     pub fn common_instance(&self, vars: &mut dyn Vars, other: &Subst) -> Option<(Subst, Subst)> {
-        let (mine, my_renames_undone) = self.discharges_then_renames(vars)?;
-        let (theirs, their_renames_undone) = other.discharges_then_renames(vars)?;
-        let (for_mine, for_theirs) = mine.discharges_meet(vars, &theirs)?;
-        Some((
-            Subst::then(vars, &my_renames_undone, &for_mine),
-            Subst::then(vars, &their_renames_undone, &for_theirs),
-        ))
+        let meet = |vars: &mut dyn Vars| {
+            let (mine, my_renames_undone) = self.discharges_then_renames(vars)?;
+            let (theirs, their_renames_undone) = other.discharges_then_renames(vars)?;
+            let (for_mine, for_theirs) = mine.discharges_meet(vars, &theirs)?;
+            Some((
+                Subst::then(vars, &my_renames_undone, &for_mine),
+                Subst::then(vars, &their_renames_undone, &for_theirs),
+            ))
+        };
+        meet(vars)
+            .or_else(|| {
+                self.transport_discharge_to(vars, other)
+                    .map(|into| (into, Subst::id()))
+            })
+            .or_else(|| {
+                other
+                    .transport_discharge_to(vars, self)
+                    .map(|into| (Subst::id(), into))
+            })
+    }
+
+    /// Read an instance of these discharges in `target`'s frame. The entries of `target` for
+    /// binders this view leaves alone are the transport. Each binder already discharged by
+    /// this view must have its target image once that transport acts on its term.
+    fn transport_discharge_to(&self, vars: &mut dyn Vars, target: &Subst) -> Option<Subst> {
+        if self.has_witnesses()
+            || target.has_witnesses()
+            || !self.binders.iter().all(|(name, mapping)| {
+                matches!(mapping, Mapping::Discharge(_)) && target.binders.contains_key(name)
+            })
+            || !target
+                .binders
+                .values()
+                .all(|mapping| matches!(mapping, Mapping::Rename(_) | Mapping::Discharge(_)))
+        {
+            return None;
+        }
+        let transport = target.without_binders(|name| self.binders.contains_key(name));
+        let agrees = |vars: &mut dyn Vars| {
+            let before = self.clone().copying(Ids::Kept);
+            let after = transport.clone().copying(Ids::Kept);
+            let composed = Subst::then(vars, &before, &after);
+            self.binders.keys().all(|name| {
+                let Some(actual) = composed.binders.get(name) else {
+                    return false;
+                };
+                let expected = &target.binders[name];
+                actual == expected
+                    || actual
+                        .var_target()
+                        .is_some_and(|name| expected.var_target().as_ref() == Some(&name))
+            })
+        };
+        let agrees = match vars.run_mut() {
+            Some(solver) => solver.read(|solver| agrees(solver)),
+            None => agrees(vars),
+        };
+        agrees.then_some(transport)
     }
 
     /// This substitution as its discharges followed by its renames: `(𝑑, 𝑟⁻¹)` with `self` equal
@@ -7148,8 +7200,51 @@ mod tests {
         assert_eq!(through_call.to_string(), "(Int@1, Int@0, Int@1)");
     }
 
-    /// Two substitutions that each read a binder the other maps, or that map one binder, have
-    /// no common instance read off them.
+    #[test]
+    fn a_discharge_can_meet_its_composition_with_another_discharge() {
+        let solver = &mut Solver::new();
+        let (record, value, argument) = (
+            Name::raw("record"),
+            Name::raw("value"),
+            Name::raw("argument"),
+        );
+        let binding = Subst::discharge(record.clone(), TypedExpr::var(argument));
+        let read = Subst::discharge(value.clone(), TypedExpr::var(record.clone()));
+        let target = Subst::then(solver, &read, &binding);
+
+        let (into, unchanged) = read.common_instance(solver, &target).unwrap();
+
+        assert_eq!(into, binding);
+        assert!(unchanged.is_id());
+    }
+
+    #[test]
+    fn a_discharge_can_meet_a_view_that_gives_both_names_to_one_argument() {
+        let solver = &mut Solver::new();
+        let (alias, source, sibling, argument, other) = (
+            Name::raw("alias"),
+            Name::raw("source"),
+            Name::raw("sibling"),
+            Name::raw("argument"),
+            Name::raw("other"),
+        );
+        let binding = Subst::discharge(alias.clone(), TypedExpr::var(source.clone()));
+        let arguments = Subst::rename(source.clone(), &argument).extended_rename(&sibling, &other);
+        let target = arguments.extended_rename(&alias, &argument);
+
+        let (into, unchanged) = binding.common_instance(solver, &target).unwrap();
+
+        assert_eq!(into, arguments);
+        assert!(unchanged.is_id());
+        assert!(
+            binding
+                .common_instance(solver, &arguments.extended_rename(alias, other))
+                .is_none(),
+            "the two views give the alias different arguments",
+        );
+    }
+
+    /// Crossed bindings and incompatible images supply no common instance.
     #[test]
     fn no_common_instance_is_read_off_crossed_or_shared_binders() {
         let solver = &mut Solver::new();

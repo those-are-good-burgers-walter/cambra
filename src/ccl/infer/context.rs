@@ -7146,6 +7146,38 @@ mod tests {
     }
 
     #[rstest::rstest]
+    #[case::correct(3)]
+    #[case::incorrect(4)]
+    fn a_scheme_checks_a_result_refinement_through_a_local_alias(#[case] expected: i64) {
+        use crate::ccl::lower::test_helpers::{parse_module, std_context};
+
+        let source = parse_module(&format!(
+            "def difference(x, y):\n    record = x\n    (record.item ^- y) ^- y\n\
+             result: {{Int where _ == {expected}}} = difference((item=7,), 2)\nresult",
+        ));
+        let tree = crate::ccl::lower::lower_stmts(&source, &mut std_context())
+            .into_result()
+            .unwrap();
+        let mut tree = crate::ccl::anf::run(tree);
+        let mut ctx = InferCtx::new(Solver::new(), HashMap::new(), tree.node_id());
+        ctx.instances = InstanceTable::std();
+
+        let result = emit_node(&mut tree, &mut ctx);
+        let errors: Vec<_> = result.err().into_iter().chain(ctx.errors).collect();
+
+        if expected == 3 {
+            assert!(errors.is_empty(), "{errors:?}");
+        } else {
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| matches!(e.error, InferError::AnnotationMismatch { .. })),
+                "{errors:?}",
+            );
+        }
+    }
+
+    #[rstest::rstest]
     #[case::whole("z")]
     #[case::projected("z.0")]
     fn a_returned_branch_keeps_its_operator(#[case] branch: &str) {

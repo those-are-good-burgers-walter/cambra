@@ -1164,6 +1164,8 @@ fn constrain_fun_kind(
 ///   feed parameter's call-site rename meets the join of a binder the feed crosses, and a call's
 ///   discharge of a definition's parameters meets a body's discharge of a parameter's own
 ///   parameter to one of them, through a copy's renames of the definition's binders or not;
+///   a discharge view also meets a view that it becomes after taking the latter's entries for
+///   the remaining binders;
 /// - two morphisms with equal discharge parts meet through whichever rename part inverts;
 /// - morphisms with no common instance read off them relate two instances of `V` between which
 ///   nothing follows: `L <: V[x ↦ 𝑎]` and `V[x ↦ 𝑏] <: U` say nothing about `L` and `U`, so

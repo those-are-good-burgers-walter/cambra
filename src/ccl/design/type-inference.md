@@ -3302,6 +3302,9 @@ two views:
    `[lo ↦ 0, y ↦ 0]` and a body's `[𝑎 ↦ y]` meet at `[lo ↦ 0, y ↦ 0, 𝑎 ↦ 0]`. A body reaching
    a copy of its definition, `[lo ↦ lo′, y ↦ y′, 𝑎 ↦ y′]`, meets the call at the same instance.
    This holds while at most one of the two discharge parts reads a binder the other maps.
+   A discharge view also meets a view that it becomes by taking the latter's entries for the
+   remaining binders. For `[record ↦ x]` and `[record → arg, x → arg]`, applying `[x → arg]`
+   to the first view gives the second view's image for both binders.
 5. Otherwise, split rename and discharge parts. Equal discharge parts, compared modulo term type
    slots, permit a bridge through an invertible rename part.
 6. Whole views equal modulo type slots also need no bridge.
