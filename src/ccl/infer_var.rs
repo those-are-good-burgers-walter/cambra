@@ -363,11 +363,9 @@ impl Bound {
                 {
                     // Binders the inversion does NOT transport (the term part,
                     // plus a non-injective rename remainder) must be absent
-                    // from the content (post-discharge context). The content is
-                    // read as its own side leaves it: `ty_subst` acts first, so a
-                    // binder it discharges is gone (both sides of a dependent
-                    // application discharge the parameter), and a name its terms
-                    // bring in is there.
+                    // from the content after both the content's frame and the inverse
+                    // renames have acted. A rename can carry the name of an auxiliary
+                    // type let back to a formal binder of the holder.
                     let transported: BTreeSet<_> = if inv.is_id() {
                         Default::default()
                     } else {
@@ -380,7 +378,7 @@ impl Bound {
                         .filter(|b| !transported.contains(b))
                         .collect();
                     if !untransported.is_empty() {
-                        let fv = _frame.names_after(subst::type_free_vars(_ty));
+                        let fv = inv.names_after(_frame.names_after(subst::type_free_vars(_ty)));
                         debug_assert!(
                             untransported.iter().all(|b| !fv.contains(*b)),
                             "non-invertible holder side: bound content must not mention \
@@ -2011,6 +2009,38 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["m"]
         );
+    }
+
+    #[test]
+    fn a_holder_can_rename_its_formal_to_a_type_let() {
+        use crate::ccl::ty::HeldTerm;
+        use crate::ccl::{Expr, Lit, Name, Refinement, subst::Subst};
+
+        let solver = &mut Solver::new();
+        let formal = Name::fresh("formal");
+        let temporary = Name::fresh("temporary");
+        let argument = Name::fresh("argument");
+        let holder = InferVar::fresh_in(solver, 0, &Telescope::empty().extended(formal.clone()));
+        let boolean = Type::Base(BaseType::Bool);
+        let value = Expr::apply(
+            Expr::lit(Lit::Bool(true)).with_ty(boolean.clone()),
+            Expr::var(Name::fresh("callback")).with_ty(Type::fun(boolean.clone(), boolean.clone())),
+        )
+        .with_ty(boolean.clone());
+        let holder_frame =
+            Subst::let_exit(&temporary, HeldTerm::new(value)).extended_rename(&formal, &temporary);
+        assert!(holder_frame.invert().is_none());
+        let bound = Bound::edge(
+            solver,
+            holder_frame,
+            Type::refined_one(
+                boolean.clone(),
+                Refinement::born(HeldTerm::new(Expr::var(&argument).with_ty(boolean))),
+            ),
+            Subst::rename(&argument, &temporary),
+        );
+        assert_eq!(bound.reachable_names(solver), BTreeSet::from([formal]));
+        assert!(bound.reachable_gaps(solver, &holder).is_empty());
     }
 
     /// A function body's opaque binders are its own `let`s', a definiens' included, and not a
