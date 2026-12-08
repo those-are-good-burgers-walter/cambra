@@ -755,11 +755,27 @@ impl ReplayBody {
         let mut wanted = HashSet::new();
         channel_names(&resolved.codomain()?, &mut wanted);
         let retained = self.environment.bindings.borrow();
+        let target_read = self.lowered.node_id();
+        let forwarded = match self.lowered.node {
+            TypedExprNode::Var(_) => retained.instance_channels.get(&target_read),
+            _ => None,
+        };
         let mut seeds = ChannelSeeds::default();
         for (definition, instance) in instance_channels {
             if wanted.contains(instance) {
-                let origin = retained.channel_origins.get(definition)?.as_ref()?;
-                seeds.insert(origin, instance.clone());
+                if forwarded.is_some_and(|names| names.contains_key(definition)) {
+                    // The alias and its target instantiate the same declared channel.
+                    seeds.insert(
+                        &ChannelOrigin::Instance {
+                            use_at: target_read,
+                            in_scheme: definition.clone(),
+                        },
+                        instance.clone(),
+                    );
+                } else {
+                    let origin = retained.channel_origins.get(definition)?.as_ref()?;
+                    seeds.insert(origin, instance.clone());
+                }
             }
         }
         seeds.in_body(&self.lowered).then_some(seeds)

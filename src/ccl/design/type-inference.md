@@ -1328,6 +1328,9 @@ fresh binder names. A captured monomorphic variable or place retains its solver 
 The lexical record also retains the enclosing transaction scopes. Lowering marks and retained
 feed sites within the copied definition follow the copied nodes.
 
+An alias that shares a generator's scheme forwards its instance's result channels to the read
+of the aliased generator. The read instantiates the same quantified channels.
+
 When emission binds a value parameter, the call's live domain contributes to the parameter's
 normalized type. Its positive reading determines eligibility and the origin of the contribution.
 Constraining a materialized dependent collection domain a second time can give it a different

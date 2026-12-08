@@ -1274,6 +1274,21 @@ fn alias_of_a_generator() {
     );
 }
 
+#[test]
+fn chained_generator_aliases_keep_each_calls_channel() {
+    check_scalar(
+        indoc! {r#"
+            def ones(xs):
+                for x in xs:
+                    yield 1
+            first = ones
+            second = first
+            sum(second([1, 2, 3])) + 10 * sum(second(["a", "b"]))
+        "#},
+        Value::Int(23),
+    );
+}
+
 // The alias carries the requirements of the binding it names, so a call through
 // it is checked against them at the call.
 #[rstest]
