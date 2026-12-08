@@ -2723,9 +2723,13 @@ impl InferCtx {
                     let definition =
                         crate::ccl::infer::solve::collection_elements_argument(definition)
                             .unwrap_or(definition);
-                    ScopeExit::Discharge(crate::ccl::ty::HeldTerm::new(
+                    let definition = crate::ccl::ty::HeldTerm::new(
                         crate::ccl::ccl_utils::predicate_term(&mut self.solver, definition),
-                    ))
+                    );
+                    self.solver
+                        .lexical_definitions
+                        .insert(name.clone(), Rc::clone(&definition));
+                    ScopeExit::Discharge(definition)
                 }
                 _ => ScopeExit::Keep,
             }

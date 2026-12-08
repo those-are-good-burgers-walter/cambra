@@ -11,7 +11,7 @@ use crate::ccl::infer_var::{InferBounds, Telescope, has_suspended_memberships};
 use crate::ccl::subst::Subst;
 use crate::ccl::ty::{
     FunKindVar, FunKindVarId, FunctionKindBound, FunctionKindScheme, HeldTerm, KindPin, PolyType,
-    SubtypeContext, SubtypeRequirement, TraitRequirement, TypeParam, TypeParamId,
+    SubtypeContext, SubtypeRequirement, TraitRequirement, TypeLetExit, TypeParam, TypeParamId,
     TypeParameterBinding,
 };
 use crate::ccl::{Bound, InferVar, InferVarId, Level, Name, Type};
@@ -579,6 +579,13 @@ fn subtype_bounds<'a>(
         .filter_map(move |(i, bound)| omitted.binary_search(&i).is_err().then_some(bound))
 }
 
+/// The source definitions demanded by values a scheme's type positions read.
+struct LexicalReads {
+    outer: Telescope,
+    pending: BTreeSet<Name>,
+    seen: HashSet<Name>,
+}
+
 #[derive(Default)]
 struct Inventory {
     pending: Vec<Held>,
@@ -603,6 +610,7 @@ struct Inventory {
     reads: HashSet<Name>,
     /// Whether a term reads a positional binder when considering removal of formal indices.
     reads_indices: Option<bool>,
+    lexical_reads: Option<LexicalReads>,
     names: HeldNames,
 }
 
@@ -630,6 +638,11 @@ impl Inventory {
         let mut roots = Self {
             omitted_indices,
             reads_indices: track_indices.then_some(false),
+            lexical_reads: (!solver.lexical_definitions.is_empty()).then(|| LexicalReads {
+                outer: definition.clone(),
+                pending: BTreeSet::new(),
+                seen: HashSet::new(),
+            }),
             ..Self::default()
         };
         if let Type::Fun {
@@ -712,6 +725,9 @@ impl Inventory {
         let mut collection_watches = HashMap::new();
         loop {
             let Some(held) = out.pending.pop() else {
+                if out.walk_lexical_reads(solver) {
+                    continue;
+                }
                 if !reading_boundary {
                     break;
                 }
@@ -811,6 +827,24 @@ impl Inventory {
             }
         }
         self
+    }
+
+    fn walk_lexical_reads(&mut self, solver: &Solver) -> bool {
+        let Some(reads) = &mut self.lexical_reads else {
+            return false;
+        };
+        let definitions: Vec<_> = std::mem::take(&mut reads.pending)
+            .into_iter()
+            .filter(|name| !reads.outer.contains(name) && reads.seen.insert(name.clone()))
+            .filter_map(|name| solver.lexical_definitions.get(&name))
+            .collect();
+        for definition in &definitions {
+            if self.enter_term(definition) {
+                definition.walk_held(self);
+                self.leave_term(definition);
+            }
+        }
+        !definitions.is_empty()
     }
 
     /// Index types can observe a suspension or kind even when the current premises do not read it.
@@ -1041,6 +1075,14 @@ impl HeldVisitor for Inventory {
     fn enter_term(&mut self, term: &Rc<HeldTerm>) -> bool {
         if !self.terms.insert(Rc::as_ptr(term)) {
             return false;
+        }
+        if let Some(reads) = &mut self.lexical_reads {
+            reads.pending.extend(
+                self.names
+                    .read(term, crate::ccl::free_names::VALUE_READS)
+                    .iter()
+                    .cloned(),
+            );
         }
         if self.reads_indices == Some(false) && crate::ccl::ty::reads_an_index(term) {
             self.reads_indices = Some(true);
@@ -2631,7 +2673,11 @@ fn projected_type_aliases(
         .filter_map(|(vertex, endpoint)| {
             let (parameter, args) = endpoint.ty.applied_parameter()?;
             let id = parameter.id;
-            if !endpoint.frame.is_id() || !generated.contains(&id) || defined.contains(&id) {
+            if !endpoint.frame.is_id()
+                || !generated.contains(&id)
+                || defined.contains(&id)
+                || !graph.scopes[endpoint.scope].lexical.is_empty()
+            {
                 return None;
             }
             let binding = bindings.get(&id)?;
@@ -3859,9 +3905,16 @@ impl Project<'_> {
         if let Some(guard) = &guard {
             names.extend(self.names.in_type(guard, EVERY_READ));
         }
-        let binders = self.scope_names(names);
+        let identity = Subst::id();
+        let values = self.premise_value_reads(
+            [(&lower, &lower_frame), (&upper, &upper_frame)]
+                .into_iter()
+                .chain(guard.iter().map(|ty| (ty, &identity))),
+        );
+        let (binders, lexical) = self.premise_scope(names, &values);
         let mut relation = SubtypeRequirement::new(lower, upper);
         relation.context = Some(Box::new(SubtypeContext {
+            lexical,
             binders,
             lower: lower_frame,
             upper: upper_frame,
@@ -3901,35 +3954,85 @@ impl Project<'_> {
     }
 
     fn scope_names(&mut self, names: BTreeSet<Name>) -> Vec<(Name, Type)> {
-        fn enter(
-            project: &mut Project<'_>,
-            name: Name,
-            active: &mut HashSet<Name>,
-            entered: &mut HashSet<Name>,
-            ordered: &mut Vec<(Name, Type)>,
-        ) {
-            if entered.contains(&name) || !project.local_names.contains(&name) {
+        self.premise_scope(names, &HashSet::new()).0
+    }
+
+    /// Read the refinements and projections the comparison holds. A family
+    /// index gives the scope a parameter may use. It need not retain a local
+    /// definition unless a value the comparison reads depends on that definition.
+    fn premise_value_reads<'t>(
+        &mut self,
+        endpoints: impl IntoIterator<Item = (&'t Type, &'t Subst)>,
+    ) -> HashSet<Name> {
+        let mut watched = HashSet::new();
+        if self.solver.lexical_definitions.is_empty() {
+            return watched;
+        }
+        let reads = crate::ccl::free_names::Reads {
+            skip_family_arguments: true,
+            ..crate::ccl::free_names::VALUE_READS
+        };
+        let mut work: Vec<_> = endpoints
+            .into_iter()
+            .flat_map(|(ty, frame)| frame.names_after(self.names.in_type(ty, reads)))
+            .collect();
+        while let Some(name) = work.pop() {
+            if !self.local_names.contains(&name) || !watched.insert(name.clone()) {
+                continue;
+            }
+            if let Some(definition) = self.solver.lexical_definitions.get(&name) {
+                work.extend(self.names.read(definition, reads).iter().cloned());
+            }
+        }
+        watched
+    }
+
+    fn premise_scope(
+        &mut self,
+        names: BTreeSet<Name>,
+        values: &HashSet<Name>,
+    ) -> (Vec<(Name, Type)>, Vec<TypeLetExit>) {
+        #[derive(Default)]
+        struct Scope {
+            active: HashSet<Name>,
+            entered: HashSet<Name>,
+            binders: Vec<(Name, Type)>,
+            lexical: Vec<TypeLetExit>,
+        }
+
+        fn enter(project: &mut Project<'_>, name: Name, values: &HashSet<Name>, scope: &mut Scope) {
+            if scope.entered.contains(&name) || !project.local_names.contains(&name) {
                 return;
             }
             assert!(
-                active.insert(name.clone()),
+                scope.active.insert(name.clone()),
                 "a lexical index cannot be recursively typed"
             );
             let domain = project.binder(&name);
-            for dependency in project.names.in_type(&domain, EVERY_READ) {
-                enter(project, dependency, active, entered, ordered);
+            if values.contains(&name)
+                && let Some(mut definition) = project.solver.lexical_definitions.get(&name).cloned()
+            {
+                project.held_term(&mut definition);
+                for dependency in project.names.read(&definition, EVERY_READ).iter().cloned() {
+                    if !scope.active.contains(&dependency) {
+                        enter(project, dependency, values, scope);
+                    }
+                }
+                scope.lexical.push((name.clone(), definition));
             }
-            active.remove(&name);
-            entered.insert(name.clone());
-            ordered.push((name, domain));
+            for dependency in project.names.in_type(&domain, EVERY_READ) {
+                enter(project, dependency, values, scope);
+            }
+            scope.active.remove(&name);
+            scope.entered.insert(name.clone());
+            scope.binders.push((name, domain));
         }
-        let mut ordered = Vec::new();
-        let mut entered = HashSet::new();
-        let mut active = HashSet::new();
+
+        let mut scope = Scope::default();
         for name in names {
-            enter(self, name, &mut active, &mut entered, &mut ordered);
+            enter(self, name, values, &mut scope);
         }
-        ordered
+        (scope.binders, scope.lexical)
     }
 
     fn relation(&mut self, lower: Type, upper: Type) -> Option<SubtypeRequirement> {
@@ -3939,10 +4042,17 @@ impl Project<'_> {
             return None;
         }
         // Both endpoints read the same local binders in the premise's scope.
-        let binders = self.scope([&lower, &upper]);
+        let names = [&lower, &upper]
+            .into_iter()
+            .flat_map(|ty| self.names.in_type(ty, EVERY_READ))
+            .collect();
+        let identity = Subst::id();
+        let values = self.premise_value_reads([(&lower, &identity), (&upper, &identity)]);
+        let (binders, lexical) = self.premise_scope(names, &values);
         let mut relation = SubtypeRequirement::new(lower, upper);
         if !binders.is_empty() {
             relation.context = Some(Box::new(SubtypeContext {
+                lexical,
                 binders,
                 lower: Subst::id(),
                 upper: Subst::id(),
@@ -4214,6 +4324,7 @@ struct ScopedEndpoint {
 #[derive(Default)]
 struct ComparisonScope {
     binders: Vec<(Name, Type)>,
+    lexical: Vec<TypeLetExit>,
     edges: Vec<(usize, usize, Origins)>,
     equalities: Vec<(usize, usize)>,
 }
@@ -4263,7 +4374,7 @@ impl SubtypeGraph {
             })
         };
         #[expect(clippy::mutable_key_type, reason = "scope types use detached equality")]
-        let mut scope_ids = HashMap::new();
+        let mut scope_ids = HashMap::<_, Vec<usize>>::new();
         let mut scopes = vec![ComparisonScope::default()];
         #[expect(
             clippy::mutable_key_type,
@@ -4278,14 +4389,23 @@ impl SubtypeGraph {
                 let scope = context
                     .filter(|context| !context.binders.is_empty())
                     .map_or(0, |context| {
-                        *scope_ids.entry(context.binders.clone()).or_insert_with(|| {
+                        let candidates = scope_ids.entry(context.binders.clone()).or_default();
+                        if let Some(&id) = candidates.iter().find(|&&id| {
+                            let scope = &scopes[id];
+                            scope.lexical.len() == context.lexical.len()
+                                && lexical_scope_contains(&scope.lexical, &context.lexical)
+                        }) {
+                            id
+                        } else {
                             let id = scopes.len();
                             scopes.push(ComparisonScope {
                                 binders: context.binders.clone(),
+                                lexical: context.lexical.clone(),
                                 ..Default::default()
                             });
+                            candidates.push(id);
                             id
-                        })
+                        }
                     });
                 let (lower_frame, upper_frame) = context
                     .map(|c| (&c.lower, &c.upper))
@@ -4336,7 +4456,7 @@ impl SubtypeGraph {
         };
         let mut links = Vec::new();
         for smaller in &self.scopes {
-            if !scope_contains(&self.scopes[scope].binders, &smaller.binders) {
+            if !scope_contains(&self.scopes[scope], smaller) {
                 continue;
             }
             for &(lower, upper, _) in &smaller.edges {
@@ -4364,6 +4484,7 @@ impl SubtypeGraph {
         let mut relation = SubtypeRequirement::new(lower.ty.clone(), upper.ty.clone()).at(at);
         if lower.scope != 0 || !lower.frame.is_id() || !upper.frame.is_id() {
             relation.context = Some(Box::new(SubtypeContext {
+                lexical: self.scopes[lower.scope].lexical.clone(),
                 binders: self.scopes[lower.scope].binders.clone(),
                 lower: lower.frame.clone(),
                 upper: upper.frame.clone(),
@@ -4451,9 +4572,23 @@ fn subtype_basis(relations: Vec<SubtypeRequirement>) -> Vec<SubtypeRequirement> 
     SubtypeGraph::new(&relations).basis()
 }
 
-fn scope_contains(ambient: &[(Name, Type)], smaller: &[(Name, Type)]) -> bool {
-    let mut ambient = ambient.iter();
-    smaller.iter().all(|binder| ambient.any(|at| at == binder))
+fn scope_contains(ambient: &ComparisonScope, smaller: &ComparisonScope) -> bool {
+    let mut binders = ambient.binders.iter();
+    smaller
+        .binders
+        .iter()
+        .all(|binder| binders.any(|at| at == binder))
+        && lexical_scope_contains(&ambient.lexical, &smaller.lexical)
+}
+
+fn lexical_scope_contains(ambient: &[TypeLetExit], smaller: &[TypeLetExit]) -> bool {
+    smaller.iter().all(|(name, definition)| {
+        ambient.iter().any(|(other, term)| {
+            name == other
+                && (Rc::ptr_eq(definition, term)
+                    || crate::ccl::eq_term_modulo_ty_slots(definition, term))
+        })
+    })
 }
 
 /// A premise quantified over a typed subscope also holds in the larger scope.
@@ -4485,7 +4620,8 @@ fn remove_scope_implied_edges(
     }
 
     let mut order: Vec<_> = (1..scopes.len()).collect();
-    order.sort_unstable_by_key(|&id| (scopes[id].binders.len(), id));
+    let size = |scope: &ComparisonScope| (scope.binders.len(), scope.lexical.len());
+    order.sort_unstable_by_key(|&id| (size(&scopes[id]), id));
     let mut removed = vec![false; basis.len()];
     let mut visited = vec![usize::MAX; view_count];
     let mut pending = Vec::new();
@@ -4498,8 +4634,8 @@ fn remove_scope_implied_edges(
             .enumerate()
             .map(|(id, smaller)| {
                 occupied[id]
-                    && smaller.binders.len() < scopes[scope].binders.len()
-                    && scope_contains(&scopes[scope].binders, &smaller.binders)
+                    && size(smaller) < size(&scopes[scope])
+                    && scope_contains(&scopes[scope], smaller)
             })
             .collect();
         if !available.iter().any(|&present| present) {
@@ -4856,6 +4992,7 @@ mod tests {
             let (upper, upper_frame) = &views[upper];
             let mut relation = SubtypeRequirement::new(lower.clone(), upper.clone());
             relation.context = Some(Box::new(SubtypeContext {
+                lexical: Vec::new(),
                 binders: scopes[scope].clone(),
                 lower: lower_frame.clone(),
                 upper: upper_frame.clone(),
@@ -4951,6 +5088,7 @@ mod tests {
             let mut premise =
                 SubtypeRequirement::new(Type::UIntRange(lower), Type::UIntRange(upper));
             premise.context = Some(Box::new(SubtypeContext {
+                lexical: Vec::new(),
                 binders: vec![(index.clone(), Type::UIntRange(domain))],
                 lower: Subst::id(),
                 upper: Subst::id(),
@@ -4971,6 +5109,35 @@ mod tests {
     }
 
     #[test]
+    fn a_subtype_basis_keeps_an_edge_under_a_different_lexical_definition() {
+        use crate::ccl::{Lit, TypedExpr};
+
+        let index = Name::fresh("index");
+        let edge = |lower, upper, defined_as| {
+            let mut premise =
+                SubtypeRequirement::new(Type::UIntRange(lower), Type::UIntRange(upper));
+            let definition = HeldTerm::new(TypedExpr::lit(Lit::Int(defined_as)));
+            premise.context = Some(Box::new(SubtypeContext {
+                lexical: vec![(index.clone(), definition)],
+                binders: vec![(index.clone(), Type::Base(BaseType::Int))],
+                lower: Subst::id(),
+                upper: Subst::id(),
+                guard: None,
+            }));
+            premise
+        };
+        let basis = subtype_basis(vec![
+            edge(0, 1, 1),
+            edge(1, 2, 1),
+            edge(0, 2, 1),
+            edge(0, 2, 2),
+        ]);
+        assert_eq!(basis.len(), 3);
+        assert!(!basis.contains(&edge(0, 2, 1)));
+        assert!(basis.contains(&edge(0, 2, 2)));
+    }
+
+    #[test]
     fn a_subtype_basis_uses_a_bound_under_more_binders() {
         let index = Name::fresh("index");
         let extra = Name::fresh("extra");
@@ -4987,6 +5154,7 @@ mod tests {
             let mut relation =
                 SubtypeRequirement::new(Type::UIntRange(lower), Type::UIntRange(upper));
             relation.context = Some(Box::new(SubtypeContext {
+                lexical: Vec::new(),
                 binders: binders.to_vec(),
                 lower: Subst::id(),
                 upper: Subst::id(),
@@ -5029,6 +5197,7 @@ mod tests {
             let mut relation =
                 SubtypeRequirement::new(Type::UIntRange(lower), Type::UIntRange(upper));
             relation.context = Some(Box::new(SubtypeContext {
+                lexical: Vec::new(),
                 binders: binders.to_vec(),
                 lower: Subst::id(),
                 upper: Subst::id(),
@@ -5067,6 +5236,7 @@ mod tests {
         let edge = |lower: &Type, upper: &Type, domain| {
             let mut premise = SubtypeRequirement::new(lower.clone(), upper.clone());
             premise.context = Some(Box::new(SubtypeContext {
+                lexical: Vec::new(),
                 binders: vec![(index.clone(), Type::UIntRange(domain))],
                 lower: Subst::id(),
                 upper: Subst::id(),
@@ -5178,6 +5348,7 @@ mod tests {
         let edge = |lower, upper, lower_frame, upper_frame| {
             let mut relation = SubtypeRequirement::new(lower, upper);
             relation.context = Some(Box::new(SubtypeContext {
+                lexical: Vec::new(),
                 binders: vec![(index.clone(), int.clone())],
                 lower: lower_frame,
                 upper: upper_frame,
@@ -5305,6 +5476,7 @@ mod tests {
             app(&result, var(&source)),
         );
         definition.context = Some(Box::new(SubtypeContext {
+            lexical: Vec::new(),
             binders: vec![(ignored, int.clone()), (index.clone(), int.clone())],
             lower: Subst::id(),
             upper: Subst::rename(&source, &index),
@@ -5314,6 +5486,7 @@ mod tests {
 
         let mut relation = SubtypeRequirement::new(int.clone(), int.clone());
         relation.context = Some(Box::new(SubtypeContext {
+            lexical: Vec::new(),
             binders: Vec::new(),
             lower: Subst::discharge(Name::fresh("value"), arg().with_ty(original.clone())),
             upper: Subst::id(),
@@ -5392,6 +5565,7 @@ mod tests {
         );
         definition.defines_family = true;
         definition.context = Some(Box::new(SubtypeContext {
+            lexical: Vec::new(),
             binders: vec![(index, list.clone())],
             lower: Subst::id(),
             upper: Subst::id(),
@@ -5579,6 +5753,7 @@ mod tests {
         let framed_edge = |lower, upper| {
             let mut relation = edge(lower, upper);
             relation.context = Some(Box::new(SubtypeContext {
+                lexical: Vec::new(),
                 binders: Vec::new(),
                 lower: frame.clone(),
                 upper: Subst::id(),
@@ -5609,6 +5784,7 @@ mod tests {
             let mut relation =
                 SubtypeRequirement::new(Type::UIntRange(lower), Type::UIntRange(upper));
             relation.context = Some(Box::new(SubtypeContext {
+                lexical: Vec::new(),
                 binders: scope.clone(),
                 lower: lower_frame,
                 upper: upper_frame,

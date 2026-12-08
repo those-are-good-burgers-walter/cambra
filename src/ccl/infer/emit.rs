@@ -4462,6 +4462,7 @@ fn emit_instance(
     {
         ty = ctx.normalize_instance_clauses(&ty, &clause_parameters);
     }
+    scheme_use.declare_premise_lets(ctx.solver());
     let at_bound = || format!("the bound of a type parameter of `{name}`");
     for i in 0..scheme_use.poly.subtypes.len() {
         if scheme_use.poly.subtypes[i].defines_family {

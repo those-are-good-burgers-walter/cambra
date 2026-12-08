@@ -466,12 +466,23 @@ impl crate::ccl::ty::SubtypeRequirement {
         if let Some(context) = &self.context {
             context.lower.walk_held_metadata(v);
             context.upper.walk_held_metadata(v);
+            for (_, term) in &context.lexical {
+                if v.enter_term(term) {
+                    term.walk_held(v);
+                    v.leave_term(term);
+                }
+            }
         }
     }
 
     fn rewrite_metadata(&mut self, m: &mut dyn HeldRewriter) -> bool {
         self.context.as_mut().is_some_and(|context| {
-            context.lower.rewrite_held_metadata(m) | context.upper.rewrite_held_metadata(m)
+            let mut changed =
+                context.lower.rewrite_held_metadata(m) | context.upper.rewrite_held_metadata(m);
+            for (_, term) in &mut context.lexical {
+                changed |= m.held_term(term);
+            }
+            changed
         })
     }
 }

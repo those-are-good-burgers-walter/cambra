@@ -475,6 +475,7 @@ impl PolyScheme {
             self.at_use(solver, level, telescope, site, assumptions, channel_names);
         let ty = scheme_use.body(solver);
         let requires = scheme_use.requirements(solver);
+        scheme_use.declare_premise_lets(solver);
         let mut bounds: Vec<_> = (0..scheme_use.poly.subtypes.len())
             .map(|i| scheme_use.subtype(solver, i))
             .collect();
@@ -632,6 +633,40 @@ impl SchemeUse {
                 )
             })
             .collect()
+    }
+
+    /// Give each copied lexical name its definition before replaying any premise.
+    pub(in crate::ccl::infer) fn declare_premise_lets(&mut self, solver: &mut Solver) {
+        use super::transport::transport_held_term;
+
+        let mut seen = std::collections::HashSet::new();
+        let definitions = self
+            .poly
+            .subtypes
+            .iter()
+            .filter_map(|relation| relation.context.as_ref())
+            .flat_map(|context| &context.lexical)
+            .filter(|(name, _)| seen.insert(name))
+            .collect::<Vec<_>>();
+        if definitions.is_empty() {
+            return;
+        }
+        let renames = &self.renames;
+        Copying::with(
+            solver,
+            self.cutoff,
+            self.at,
+            &mut self.cache,
+            |solver, copying| {
+                for (name, term) in definitions {
+                    let name = copying.cache.label_name(name);
+                    let mut definition =
+                        transport_held_term(solver, term, "infer.transport_premise_let", copying);
+                    renames.apply_to_held(solver, &mut definition, &copying.cache.binders);
+                    solver.lexical_definitions.insert(name, definition);
+                }
+            },
+        );
     }
 
     pub(in crate::ccl::infer) fn subtype(
@@ -2005,10 +2040,7 @@ fn freshen_trait_requirement(
     }
     if let Some(output) = &mut r.output_refinement {
         for operand in &mut output.operands {
-            let mut term = operand.clone_preserving_ids();
-            if renames.names.rename_term(&mut term, &cache.binders) {
-                *operand = HeldTerm::derived(term, operand);
-            }
+            renames.rename_held(operand, &cache.binders);
         }
     }
     for (name, domain) in &r.binders {
@@ -3047,6 +3079,7 @@ impl<'a> Copying<'a> {
         .at(relation.origins);
         if let Some(context) = &relation.context {
             out.context = Some(Box::new(crate::ccl::ty::SubtypeContext {
+                lexical: Vec::new(),
                 binders: context
                     .binders
                     .iter()
@@ -3738,6 +3771,33 @@ impl InstanceNames {
         }
     }
 
+    fn rename_held(&self, original: &mut Rc<HeldTerm>, renames: &crate::ccl::scope::Renames) {
+        let mut term = original.clone_preserving_ids();
+        if self.names.rename_term(&mut term, renames) {
+            *original = HeldTerm::derived(term, original);
+        }
+    }
+
+    fn apply_to_held(
+        &self,
+        solver: &mut Solver,
+        term: &mut Rc<HeldTerm>,
+        renames: &crate::ccl::scope::Renames,
+    ) {
+        use super::held::HeldRewriter;
+        if renames.is_empty() {
+            return;
+        }
+        let _f = crate::ccl::provenance::copy_frame("infer.instance_binders");
+        self.rename_held(term, renames);
+        SharedUnder {
+            solver,
+            renames,
+            memo: &self.reads,
+        }
+        .held_term(term);
+    }
+
     fn apply(&self, solver: &mut Solver, ty: &mut Type, renames: &crate::ccl::scope::Renames) {
         if renames.is_empty() {
             return;
@@ -3756,37 +3816,34 @@ fn read_shared_under(
     renames: &crate::ccl::scope::Renames,
     memo: &crate::ccl::ccl_utils::PredMemo,
 ) {
-    use crate::ccl::infer::solver::held::{HeldRewriter, HoldsSolverState};
-    struct SharedUnder<'a> {
-        solver: &'a mut Solver,
-        renames: &'a crate::ccl::scope::Renames,
-        memo: &'a crate::ccl::ccl_utils::PredMemo,
-    }
-
-    impl HeldRewriter for SharedUnder<'_> {
-        fn type_variable(&mut self, ty: &Type) -> Option<Type> {
-            let Type::Infer(v) = ty else { return None };
-            let under = v
-                .telescope
-                .iter()
-                .filter_map(|n| self.renames.get(n).map(|to| (n.clone(), to.clone())))
-                .fold(Subst::id(), |s, (from, to)| s.extended_rename(from, to));
-            (!under.is_id()).then(|| under.apply_type_in(self.solver, ty))
-        }
-
-        fn held_term(&mut self, held: &mut dyn crate::ccl::ty::TermHolder) -> bool {
-            let memo = self.memo;
-            crate::ccl::infer::solver::held::rewrite_held_term(memo, held, |term| {
-                term.rewrite_held(self)
-            })
-        }
-    }
-
     ty.rewrite_held(&mut SharedUnder {
         solver,
         renames,
         memo,
     });
+}
+
+struct SharedUnder<'a> {
+    solver: &'a mut Solver,
+    renames: &'a crate::ccl::scope::Renames,
+    memo: &'a crate::ccl::ccl_utils::PredMemo,
+}
+
+impl super::held::HeldRewriter for SharedUnder<'_> {
+    fn type_variable(&mut self, ty: &Type) -> Option<Type> {
+        let Type::Infer(v) = ty else { return None };
+        let under = v
+            .telescope
+            .iter()
+            .filter_map(|n| self.renames.get(n).map(|to| (n.clone(), to.clone())))
+            .fold(Subst::id(), |s, (from, to)| s.extended_rename(from, to));
+        (!under.is_id()).then(|| under.apply_type_in(self.solver, ty))
+    }
+
+    fn held_term(&mut self, held: &mut dyn crate::ccl::ty::TermHolder) -> bool {
+        let memo = self.memo;
+        super::held::rewrite_held_term(memo, held, |term| term.rewrite_held(self))
+    }
 }
 
 /// A copy of a type variable carries its funkind variable's copy, made before the copy is

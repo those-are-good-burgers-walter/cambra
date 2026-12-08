@@ -3587,7 +3587,29 @@ fn constrain_refined(
     // same thing on both. It is also what makes the entailment decidable at
     // all here — an untransported lhs predicate mentions the `let` binder a
     // discharge edge on `sl` replaces with the bound term.
-    let rrefs_in_ambient = Ambient::forced(solver, sr, rrefs).apart_from(&lrefs_in_ambient, guard);
+    let mut lrefs_in_ambient = lrefs_in_ambient;
+    let mut rrefs_in_ambient = Ambient::forced(solver, sr, rrefs);
+    let mut shared_guard;
+    let guard = if cache.scoped_binders.is_empty() || solver.lexical_definitions.is_empty() {
+        guard
+    } else {
+        // Closing a bound can bring more binders into the comparison than its
+        // original premise names. Read a definition only where its binder stands
+        // in the active comparison scope.
+        let read = |name: &Name| {
+            solver
+                .lexical_definitions
+                .get(name)
+                .filter(|_| cache.scoped_binders.contains(name))
+                .cloned()
+        };
+        lrefs_in_ambient.read_scope(&read);
+        rrefs_in_ambient.read_scope(&read);
+        shared_guard = guard.clone();
+        shared_guard.read_scope(&read);
+        &shared_guard
+    };
+    let rrefs_in_ambient = rrefs_in_ambient.apart_from(&lrefs_in_ambient, guard);
     // The refinements rhs requires that no transported lhs layer matches (by `Refinement`'s
     // structural `PartialEq`, each side's read of a type `let`'s binder compared as the
     // definition). The deficit keeps the *untransported* rhs refinements, since the recursive
@@ -3827,6 +3849,31 @@ impl Ambient {
             Vec::new()
         };
         Ambient { refinements, lets }
+    }
+
+    fn read_scope(
+        &mut self,
+        definition_of: impl Fn(&Name) -> Option<Rc<crate::ccl::ty::HeldTerm>>,
+    ) {
+        let mut reads: Vec<_> = self
+            .refinements
+            .iter()
+            .flat_map(|r| crate::ccl::ccl_utils::free_names(&r.predicate))
+            .collect();
+        let mut visited = std::collections::HashSet::new();
+        let mut definitions = Vec::new();
+        while let Some(name) = reads.pop() {
+            if !visited.insert(name.clone()) {
+                continue;
+            }
+            if let Some((_, definition)) = self.lets.iter().find(|(n, _)| *n == name) {
+                reads.extend(crate::ccl::ccl_utils::free_names(definition));
+            } else if let Some(definition) = definition_of(&name) {
+                reads.extend(crate::ccl::ccl_utils::free_names(&definition));
+                definitions.push((name, definition));
+            }
+        }
+        self.lets.extend(definitions);
     }
 
     /// The refinements a guarded bound's guard states ([`Self::as_guard`]), moved through `s`.
@@ -5892,6 +5939,7 @@ mod tests {
         let mut premise = SubtypeRequirement::new(prim(BaseType::UInt), Type::UIntRange(3));
         for (value, expected) in [(1, true), (3, false)] {
             premise.context = Some(Box::new(SubtypeContext {
+                lexical: Vec::new(),
                 binders: Vec::new(),
                 lower: Subst::id(),
                 upper: Subst::id(),

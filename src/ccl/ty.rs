@@ -3020,6 +3020,7 @@ pub struct SubtypeRequirement {
 /// The ambient scope of a comparison and the maps from its two endpoints.
 #[derive(Debug, Clone)]
 pub(crate) struct SubtypeContext {
+    pub lexical: Vec<TypeLetExit>,
     pub binders: Vec<(crate::ccl::Name, Type)>,
     pub lower: Subst,
     pub upper: Subst,
@@ -3056,6 +3057,17 @@ impl SubtypeContext {
                         .zip(&other.binders)
                         .map(|((an, at), (bn, bt))| {
                             an.cmp(bn).then_with(|| cmp_type_for_term(at, bt))
+                        }),
+                )
+            })
+            .then_with(|| self.lexical.len().cmp(&other.lexical.len()))
+            .then_with(|| {
+                first_unequal(
+                    self.lexical
+                        .iter()
+                        .zip(&other.lexical)
+                        .map(|((an, a), (bn, b))| {
+                            an.cmp(bn).then_with(|| cmp_term_modulo_ty_slots(a, b))
                         }),
                 )
             })
@@ -3120,6 +3132,16 @@ impl SubtypeRequirement {
         if let Some(context) = &mut self.context {
             context.lower.for_each_term_type_mut(&mut f);
             context.upper.for_each_term_type_mut(&mut f);
+            use crate::ccl::Duplicate;
+            for (_, definition) in &mut context.lexical {
+                fn map(term: &mut TypedExpr, f: &mut impl FnMut(&mut Type)) {
+                    term.walk_type_slots_mut(&mut *f);
+                    term.walk_children_mut(|child| map(child, f));
+                }
+                let mut term = definition.term().clone_preserving_ids();
+                map(&mut term, &mut f);
+                *definition = HeldTerm::derived(term, definition);
+            }
         }
     }
 
