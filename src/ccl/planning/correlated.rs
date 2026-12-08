@@ -776,7 +776,7 @@ fn applied_last_first(
 /// and `filter_values` keeps the pairs `𝑝` holds for, `λ 𝑞 → 𝑝(𝑞.0, 𝑞.1)`. The pairs it keeps are
 /// the dependent tuple's elements, so it is typed from the product to the dependent tuple, and
 /// `𝑔` keeps the domain it was written at.
-fn emit_component_filter(g: &mut Expr, ctx: &mut PlanningCtx) -> Result<bool, String> {
+pub(super) fn emit_component_filter(g: &mut Expr, ctx: &mut PlanningCtx) -> Result<bool, String> {
     let Some(Type::DepTuple(components)) = g.ty.domain().map(|d| d.peel_refinements().clone())
     else {
         return Ok(false);
@@ -791,7 +791,9 @@ fn emit_component_filter(g: &mut Expr, ctx: &mut PlanningCtx) -> Result<bool, St
         second,
         crate::ccl::Ids::Fresh,
     );
-    let stated = predicates::refinements_under_lets(&second, &ctx.held);
+    let Some((bare, stated)) = predicates::refined_under_lets(&second, &ctx.held) else {
+        return Ok(false);
+    };
     let filters: Vec<crate::ccl::Refinement> = stated
         .iter()
         .filter(|r| !r.is_collection_membership())
@@ -807,7 +809,7 @@ fn emit_component_filter(g: &mut Expr, ctx: &mut PlanningCtx) -> Result<bool, St
     // The filters move onto the chain as `filter_values`; a membership refinement says which
     // keys exist, which the collection the row is read from demands on its domain, so it stays.
     let keys = Type::refined(
-        second.peel_refinements().clone(),
+        bare,
         stated
             .iter()
             .filter(|r| r.is_collection_membership())

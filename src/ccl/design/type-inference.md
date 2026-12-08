@@ -5335,7 +5335,9 @@ are stated at `𝑥`. A witness projection through the row, `σᵢ(𝑡(𝑥))`,
 shape, and a tuple of more than two components under one `curry`, are refused.
 
 A domain whose keys are a dependent tuple is enumerated as a family too, where an iteration site
-ranges over it, as a filtered flattening does (`iterate::domain_keys`). The first component's
+ranges over it, as a filtered flattening does (`iterate::domain_keys`). Predicates on the second
+component become pair filters when its keys can be enumerated before applying them, as at a
+curried site (`correlated::emit_component_filter`). The first component's
 keys, composed with the family `𝐹`, flatten with `uncurry(2)` and take their keys as their values
 by `map_domain`. A tuple of more components is the tuple of all but the last, as one component,
 and the last read at that prefix's projections; the pairs this enumerates splice back into one

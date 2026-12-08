@@ -604,7 +604,7 @@ pub(super) fn wrap_with_iterate(
     );
     // The iteration source enumerates the site's keys ([`domain_keys`]), and the
     // value-producing `body` is composed onto it as a CCC morphism.
-    let source = domain_keys(&domain_ty, &uncompiled, ctx, site)?;
+    let source = domain_keys(&domain_ty, &uncompiled, ctx, memo, site)?;
     let body = take(expr);
     let site_ty = body.ty.clone();
     let mut elts: Vec<Expr> = vec![source];
@@ -873,6 +873,7 @@ fn domain_keys(
     domain: &Type,
     uncompiled: &Type,
     ctx: &mut PlanningCtx,
+    memo: &PredMemo<PredicateContext>,
     site: &str,
 ) -> Result<Expr, String> {
     // Compilation rewrites the set in place, so each refinement keeps its position unless two
@@ -931,6 +932,7 @@ fn domain_keys(
                     uncompiled.peel_refinements().clone(),
                 ),
                 ctx,
+                memo,
                 site,
             )?,
             stated_refinements.clone(),
@@ -979,6 +981,7 @@ fn base_keys(
     base: &Type,
     uncompiled: &Type,
     ctx: &mut PlanningCtx,
+    memo: &PredMemo<PredicateContext>,
     site: &str,
 ) -> Result<Expr, String> {
     // A part of `uncompiled` a component's keys read takes the type `let`s it reads with it.
@@ -999,7 +1002,7 @@ fn base_keys(
             let mut keys = components
                 .iter()
                 .zip(uncompiled)
-                .map(|(c, uc)| domain_keys(c, &with_lets(uc.clone()), ctx, site))
+                .map(|(c, uc)| domain_keys(c, &with_lets(uc.clone()), ctx, memo, site))
                 .collect::<Result<Vec<_>, _>>()?;
             let Some(mut nested) = keys.pop() else {
                 return Ok(make_iterate(trivially_true_predicate(base.clone())));
@@ -1063,7 +1066,7 @@ fn base_keys(
             };
             let pair = pair_of(base, components);
             let uncompiled_pair = with_lets(pair_of(uncompiled, uncompiled_components));
-            let paired = domain_keys(&pair, &uncompiled_pair, ctx, site)?;
+            let paired = domain_keys(&pair, &uncompiled_pair, ctx, memo, site)?;
             let indices = Expr::list(vec![
                 Expr::lit(Lit::Int(0)).with_ty(Type::Base(BaseType::Int)),
             ])
@@ -1100,7 +1103,24 @@ fn base_keys(
             let [(_, uncompiled_first), _] = uncompiled_components.as_slice() else {
                 unreachable!("a dependent tuple keeps its components when compiled")
             };
-            let outer = domain_keys(first, &with_lets(uncompiled_first.clone()), ctx, site)?;
+            // Move predicates on the second component onto the pair. The source can then
+            // enumerate the keys before those predicates restrict them.
+            let original = with_lets(uncompiled.clone());
+            let mut filter =
+                Expr::builtin(Builtin::Id).with_ty(Type::fun(original.clone(), original));
+            if correlated::emit_component_filter(&mut filter, ctx)? {
+                let uncompiled_keys = filter.ty.domain().expect("the pair filter is a function");
+                compile_refinement_predicates(&mut filter, memo, &ctx.held);
+                let keys = filter.ty.domain().expect("the pair filter is a function");
+                let source = domain_keys(&keys, &uncompiled_keys, ctx, memo, site)?;
+                let filtered = typed_compose(vec![source, filter]);
+                return Ok(apply_primitive(
+                    filtered,
+                    Builtin::MapDomain,
+                    Type::data_fun(base.clone(), base.clone()),
+                ));
+            }
+            let outer = domain_keys(first, &with_lets(uncompiled_first.clone()), ctx, memo, site)?;
             let family = correlated::keys_family(components, ctx)?;
             let Type::Fun {
                 binder, codomain, ..
