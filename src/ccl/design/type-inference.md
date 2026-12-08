@@ -1550,6 +1550,9 @@ that kind. Generalization follows the same rule through a chain of parameters, a
 bound at the codomain's arguments, and preserves the type lets that scope those arguments.
 A bound can bring its own witness binders along. A witness reference outside the bound's scope
 prevents the move.
+For a collection in a covariant position, a single unframed lower sum supplies the witness
+range when the collection and that premise are the kind's only uses. The range takes the
+collection's witness names in order.
 A caller can widen the resulting codomain by subtyping.
 A family read only in inferred expression types can use a single closed lower bound as its
 witness. Each member of its equality class must have only subtype bounds, no independent kind

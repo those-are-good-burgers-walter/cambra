@@ -1161,10 +1161,12 @@ impl FunKindVar {
     }
 
     pub(crate) fn has_quantified_names(&self) -> bool {
-        self.fixed
-            .quantified_binders
-            .as_ref()
-            .is_some_and(|names| !names.is_empty())
+        !self.declared_binder_ids().is_empty()
+    }
+
+    /// Witness names stated by the kind declaration itself.
+    pub(crate) fn declared_binder_ids(&self) -> &[WitnessId] {
+        self.fixed.quantified_binders.as_deref().unwrap_or_default()
     }
 
     /// Instantiate a declared kind (not an inference variable's recorded facts).
@@ -10555,11 +10557,18 @@ fn free_witness_refs_with(
                 domain,
                 codomain,
                 ..
-            } if solver.is_some() => {
-                kinds.push(kind);
+            } if solver.is_some() || kind.has_quantified_names() => {
+                let base = scope.len();
+                scope.extend_from_slice(kind.declared_binder_ids());
+                if solver.is_some() {
+                    kinds.push(kind);
+                }
                 go(domain, scope, kinds, solver, found);
                 go(codomain, scope, kinds, solver, found);
-                kinds.pop();
+                if solver.is_some() {
+                    kinds.pop();
+                }
+                scope.truncate(base);
             }
             other => other.walk_children(|c| go(c, scope, kinds, solver, found)),
         }

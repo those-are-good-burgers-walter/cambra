@@ -2208,6 +2208,7 @@ pub(super) fn generalize(
     retain_used_definitions(&mut poly, &defined);
     project_result_bound(project.solver, definition, &generated, &mut poly);
     project_unscoped_body_bounds(project.solver, definition, &generated, &mut poly);
+    project_body_kind_bounds(project.solver, &mut poly);
     clauses::generalize(project.solver, definition, &mut poly);
     minimize_capability_relations(&mut poly);
     retain_used_barrier_binders(&mut poly);
@@ -2558,6 +2559,89 @@ fn project_unscoped_body_bounds(
         .retain(|k| !kind_ids.contains(&k.uid));
 }
 
+/// A covariant collection of an otherwise unused kind can use its sole lower range.
+fn project_body_kind_bounds(solver: &mut Solver, poly: &mut PolyType) {
+    use super::transport::Side;
+    use crate::ccl::ty::FunKind;
+
+    if poly.function_kinds.bounds.is_empty() {
+        return;
+    }
+    let mut positive = HashSet::new();
+    Side::Pos.walk_scheme_positions(solver, &poly.body, &mut |ty, side| {
+        if side == Side::Pos
+            && let Type::Fun {
+                fun_kind: FunKind::Var(kind),
+                ..
+            } = ty
+        {
+            positive.insert(kind.uid);
+        }
+    });
+    if positive.is_empty() {
+        return;
+    }
+
+    let mut reads = BodyProjectionReads::default();
+    poly.walk_held(&mut reads);
+    let mut projected = HashMap::new();
+    for bound in &poly.function_kinds.bounds {
+        let kind = &bound.owner;
+        let FunKind::Data(Some(range)) = &bound.other else {
+            continue;
+        };
+        let names = kind.declared_binder_ids();
+        // The declaration, this bound and the body are the kind's only occurrences.
+        if !positive.contains(&kind.uid)
+            || !kind.is_quantified()
+            || kind.binders_of().is_some()
+            || names.len() != range.len()
+            || reads.kinds.get(&kind.uid) != Some(&3)
+            || !bound.lower
+            || !bound.frame.is_id()
+            || !matches!(kind.quantified_pin(), KindPin::Data | KindPin::Sum(_))
+        {
+            continue;
+        }
+        let mut rename = Subst::id();
+        for (witness, name) in range.iter().zip(names) {
+            rename.insert_witness_rename(witness.id(), name);
+        }
+        let range = range
+            .iter()
+            .zip(names)
+            .map(|(witness, name)| {
+                witness
+                    .map_types(|ty| rename.apply_witnesses(solver, ty))
+                    .renamed(*name)
+            })
+            .collect();
+        projected.insert(kind.uid, FunKind::Data(Some(Rc::new(range))));
+    }
+    if projected.is_empty() {
+        return;
+    }
+
+    fn replace(ty: &mut Type, projected: &HashMap<FunKindVarId, FunKind>) {
+        if let Type::Fun { fun_kind, .. } = ty
+            && let FunKind::Var(kind) = fun_kind
+            && let Some(replacement) = projected.get(&kind.uid)
+        {
+            *fun_kind = replacement.clone();
+        }
+        if !matches!(ty, Type::Poly(_)) {
+            ty.walk_children_mut(|child| replace(child, projected));
+        }
+    }
+    replace(&mut poly.body, &projected);
+    poly.function_kinds
+        .parameters
+        .retain(|kind| !projected.contains_key(&kind.uid));
+    poly.function_kinds
+        .bounds
+        .retain(|bound| !projected.contains_key(&bound.owner.uid));
+}
+
 fn retain_used_barrier_binders(poly: &mut PolyType) {
     use crate::ccl::Name;
     let candidates: BTreeSet<_> = poly
@@ -2818,13 +2902,11 @@ fn projected_type_aliases(
                     }
                     let frame = &graph.vertices[vertex].frame;
                     if let Type::WitnessRef(witness) = &graph.vertices[vertex].ty {
-                        let closed = crate::ccl::infer::solver::Closed::default();
                         return frame.is_id()
                             && scopes.iter().any(|scope| match scope {
                                 WitnessScope::Binders(binders) => binders.contains(witness),
                                 WitnessScope::Kind(kind) => {
-                                    kind.is_quantified()
-                                        && kind.named_binder_ids(&closed).contains(witness)
+                                    kind.declared_binder_ids().contains(witness)
                                 }
                             });
                     }
@@ -3909,10 +3991,10 @@ impl Project<'_> {
         let mut upper_frame = upper_frame
             .omit_let_binders(self.omitted_indices)
             .into_owned();
-        let lower_keys = self.explicit_keys(lower, &mut lower_frame);
-        let upper_keys = self.explicit_keys(upper, &mut upper_frame);
-        let lower = self.ty(lower_keys.as_ref().unwrap_or(lower));
-        let upper = self.ty(upper_keys.as_ref().unwrap_or(upper));
+        let lower_explicit = self.explicit_endpoint(lower, &mut lower_frame);
+        let upper_explicit = self.explicit_endpoint(upper, &mut upper_frame);
+        let lower = self.ty(lower_explicit.as_ref().unwrap_or(lower));
+        let upper = self.ty(upper_explicit.as_ref().unwrap_or(upper));
         lower_frame.rewrite_held_payloads(self);
         upper_frame.rewrite_held_payloads(self);
         if !barrier
@@ -3976,9 +4058,23 @@ impl Project<'_> {
         Some(relation)
     }
 
-    fn explicit_keys(&self, ty: &Type, frame: &mut Subst) -> Option<Type> {
+    fn explicit_endpoint(&mut self, ty: &Type, frame: &mut Subst) -> Option<Type> {
         use crate::ccl::{Duplicate, ty::FunKind};
         frame.normalize_witness_respellings(self.solver);
+        // A settled name can cross a pure respelling before either endpoint is
+        // quantified. Keep the frame whenever its witness still lacks a position.
+        if let Type::WitnessRef(witness) = ty
+            && let Some(target) = frame.respelling_target()
+            && !target.is_quantified()
+            && let Some(position) = target.binder_position(self.solver, witness)
+            && target
+                .arity(self.solver)
+                .is_some_and(|arity| position < arity)
+        {
+            let renamed = frame.apply_witnesses(self.solver, ty);
+            *frame = Subst::id();
+            return Some(renamed);
+        }
         let (kind, term) = frame.kind_elimination()?;
         let keys = crate::ccl::ty::CollectionProjection::keys(Rc::clone(term));
         let shape = keys.collection_domain(self.solver, |domain, owner, shape, upper_path| {

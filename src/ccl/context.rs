@@ -4080,15 +4080,27 @@ mod tests {
         scheme.poly
     }
 
-    #[test]
-    fn a_boxed_literal_result_needs_no_subtype_premise() {
-        let poly = infer_definition_scheme(
-            indoc::indoc! {"
-                pub def f(p: Int) => _ |=> Int:
+    #[rstest]
+    #[case::literal(indoc::indoc! {"
+        pub def f(p: Int) => _ |=> Int:
+            box([1, 2, 3])
+    "})]
+    #[case::one_forwarder(indoc::indoc! {"
+        pub def f(m: Int) => _ |=> Int:
+            def g(p: Int) => _ |=> Int:
+                box([1, 2, 3])
+            g(m)
+    "})]
+    #[case::two_forwarders(indoc::indoc! {"
+        pub def f(n: Int) => _ |=> Int:
+            def g(m: Int) => _ |=> Int:
+                def k(p: Int) => _ |=> Int:
                     box([1, 2, 3])
-            "},
-            "f",
-        );
+                k(m)
+            g(n)
+    "})]
+    fn a_boxed_literal_result_has_one_concrete_witness(#[case] source: &str) {
+        let poly = infer_definition_scheme(source, "f");
         let Type::Fun { codomain, .. } = &poly.body else {
             panic!("expected a function");
         };
@@ -4097,24 +4109,14 @@ mod tests {
             panic!("expected a boxed result, got {codomain:?}");
         };
         assert_eq!(witness.sole_candidate(), Some(Type::UIntRange(3)));
+        let Type::Fun { domain, .. } = &**codomain else {
+            panic!("expected a collection");
+        };
+        assert_eq!(**domain, Type::WitnessRef(*witness.id()));
         assert!(poly.subtypes.is_empty());
-    }
-
-    #[test]
-    fn a_forwarded_box_uses_its_own_witness_in_the_contract() {
-        let poly = infer_definition_scheme(
-            indoc::indoc! {"
-                pub def f(n: Int) => _ |=> Int:
-                    def g(p: Int) => _ |=> Int:
-                        box([1, 2, 3])
-                    g(n)
-            "},
-            "f",
-        );
-        assert!(poly.subtypes.iter().all(|premise| {
-            !matches!(premise.lower, Type::WitnessRef(_))
-                && !matches!(premise.upper, Type::WitnessRef(_))
-        }));
+        assert!(poly.params.is_empty());
+        assert!(poly.function_kinds.parameters.is_empty());
+        assert!(poly.function_kinds.bounds.is_empty());
     }
 
     #[test]
