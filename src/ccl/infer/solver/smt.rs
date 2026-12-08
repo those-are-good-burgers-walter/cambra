@@ -425,31 +425,10 @@ pub fn defined_as(solver: &mut Solver, ty: Type, definition: &TypedExpr) -> Type
     };
     // Throwaway nodes and an id-preserving copy: the only reader of a scope's answer is the
     // encoding, which reads the predicate and keeps nothing of it.
-    with_definition(ty, definition, TypedExpr::throwaway)
-}
-
-/// State a binder's definition in a stored premise. The definition must be directly encodable
-/// and the equality carries the definition's provenance.
-pub(super) fn retain_definition(ty: Type, definition: &TypedExpr) -> Type {
-    if !in_term_fragment(definition) {
-        return ty;
-    }
-    let _g = crate::ccl::provenance::enter(
-        definition.node_id(),
-        "infer.premise_binder_definition",
-        crate::ccl::provenance::Nature::Machinery,
-    );
-    with_definition(ty, definition.duplicate(), TypedExpr::new)
-}
-
-fn with_definition(
-    ty: Type,
-    definition: TypedExpr,
-    node: impl Fn(TypedExprNode) -> TypedExpr,
-) -> Type {
-    let predicate = node(TypedExprNode::BinOp {
+    let predicate = TypedExpr::throwaway(TypedExprNode::BinOp {
         left: Box::new(
-            node(TypedExprNode::Var(Name::elem())).with_ty(ty.peel_refinements().clone()),
+            TypedExpr::throwaway(TypedExprNode::Var(Name::elem()))
+                .with_ty(ty.peel_refinements().clone()),
         ),
         op: BinOpKind::Compare(CompareKind::Equals),
         right: Box::new(definition),
