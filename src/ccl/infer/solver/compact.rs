@@ -605,10 +605,19 @@ pub(crate) fn bound_is_own(
     }
     if !names.iter().all(|n| v.telescope.contains(n))
         || acting.value_argument_reads().any(|n| names.contains(&n))
+        || content_mentions(solver, v, &acting, own_content)
     {
         return false;
     }
-    !content_mentions(solver, v, &acting, own_content)
+    // A read can reach a definition through a rename. A frame that also supplies a value
+    // argument can hold that definition specialized at the argument.
+    let reads_specialized_definition = acting.discharges_a_value()
+        && own_content
+            .reads_of(solver, v)
+            .names
+            .iter()
+            .any(|name| b.self_subst.renames_to_let(name));
+    !reads_specialized_definition
 }
 
 /// Whether `acting` maps a name or witness `v`'s own content reads ([`ContentWalk::reads_of`]).

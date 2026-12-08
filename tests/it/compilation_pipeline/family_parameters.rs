@@ -1257,6 +1257,21 @@ fn a_nested_sum_over_family_values_reads_the_bound(#[case] call: &str) {
     check_scalar(&format!("{def}{call}\n"), Value::Int(6));
 }
 
+#[test]
+fn a_boxed_collection_result_keeps_each_calls_lexical_witness() {
+    check_scalar(
+        indoc! {"
+            type Bag = List(Int)
+            def f(k):
+                b0 = Bag::new(box([v * k for v in [1, 2]]))
+                b1 = Bag::new(box([x + 1 + sum(b0.extract()) for x in b0.extract()]))
+                [z + 1 for z in b1.extract()]
+            sum(f(1)) + sum(f(3))
+        "},
+        Value::Int(44),
+    );
+}
+
 /// An element of a family's value is typed through the bound on the family's values, a hole in
 /// it inferred at each value, so arithmetic on it resolves.
 #[rstest]

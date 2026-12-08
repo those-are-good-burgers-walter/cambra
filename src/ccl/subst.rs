@@ -1318,6 +1318,11 @@ impl Subst {
         }
     }
 
+    pub(crate) fn renames_to_let(&self, binder: &Name) -> bool {
+        self.renamed(binder)
+            .is_some_and(|target| matches!(self.binders.get(target), Some(Mapping::Let(_))))
+    }
+
     /// This substitution as it acts on a collection's domain, where a join has no answer: a
     /// joined binder with a term at the key is discharged to it, and one without is left in
     /// place for compaction to report ([`Mapping::Join`]).

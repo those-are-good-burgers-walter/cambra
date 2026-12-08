@@ -3331,6 +3331,9 @@ half puts in. Each reader of a variable's bounds treats such an edge as follows:
   ([An elimination reads a sum through a term](#an-elimination-reads-a-sum-through-a-term)) acts
   on `𝑉` unless `𝑉`'s funkind settled plain. A fact about `𝑉[σ]` that these walks do not read
   stays out of `𝑉`'s answer and reaches the variable that stands for the instance.
+  When `σ` substitutes a value argument, a rename into a held type `let` can read that
+  definition specialized at the argument. A bound that depends on this read stays on the
+  instance.
 - **The domain join** over `𝑉`'s lower bounds (`distinct_data_domains`) compares two collections
   where they bound one type: both on `𝑉`, both on one instance, or one on `𝑉` and one on an
   instance, with the instance's substitution applied to the first's domain. Collections on two

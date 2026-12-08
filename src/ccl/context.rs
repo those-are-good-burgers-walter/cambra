@@ -4119,30 +4119,14 @@ mod tests {
             poly.requires.is_empty(),
             "the collection bound entails Iterable"
         );
-        let subtype_premises = poly.subtypes.len();
-        let outer_bounds = poly.function_kinds.bounds.len();
-        let capability_premises = poly.capability_scheme.premises.len();
-        assert!(
-            subtype_premises < 65 && outer_bounds <= 70 && capability_premises <= 24,
-            "total retains {subtype_premises} subtype premises, {outer_bounds} kind bounds, \
-             and {capability_premises} capability premises"
-        );
+        assert!(poly.subtypes.is_empty());
+        assert!(poly.function_kinds.bounds.is_empty());
+        assert!(poly.capability_scheme.is_empty());
         let [key, group, ..] = poly.params.as_slice() else {
             panic!("expected the key and group parameters");
         };
         let key = Type::Param(Rc::clone(&key.param));
         let int = Type::Base(BaseType::Int);
-        assert!(
-            poly.capability_scheme.orderings.iter().any(|requirement| {
-                let ordering = requirement.ordering().unwrap();
-                ordering.positions == key
-                    && ordering.iter.as_ref().is_some_and(|iter| {
-                        iter.domain().as_ref() == Some(&key)
-                            && iter.codomain().as_ref() == Some(&int)
-                    })
-            }),
-            "the outer comprehension orders the declared map key directly"
-        );
         let Type::Fun {
             domain, codomain, ..
         } = &poly.body
