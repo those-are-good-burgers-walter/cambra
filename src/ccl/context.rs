@@ -4081,6 +4081,26 @@ mod tests {
     }
 
     #[test]
+    fn a_boxed_literal_result_needs_no_subtype_premise() {
+        let poly = infer_definition_scheme(
+            indoc::indoc! {"
+                pub def f(p: Int) => _ |=> Int:
+                    box([1, 2, 3])
+            "},
+            "f",
+        );
+        let Type::Fun { codomain, .. } = &poly.body else {
+            panic!("expected a function");
+        };
+        let witnesses = codomain.sum_binders();
+        let [witness] = witnesses.as_slice() else {
+            panic!("expected a boxed result, got {codomain:?}");
+        };
+        assert_eq!(witness.sole_candidate(), Some(Type::UIntRange(3)));
+        assert!(poly.subtypes.is_empty());
+    }
+
+    #[test]
     fn a_boxed_result_contract_prints_its_substitutions() {
         let (program, checked, mut contracts) = infer_module_contracts(indoc::indoc! {r#"
             c: Bool = True

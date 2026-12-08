@@ -1548,6 +1548,8 @@ lower bound can take that bound at its declared indices. The parameter's kind bi
 no other uses or witnesses. If the parameter has a kind constraint, the lower type must supply
 that kind. Generalization follows the same rule through a chain of parameters, applies each
 bound at the codomain's arguments, and preserves the type lets that scope those arguments.
+A bound can bring its own witness binders along. A witness reference outside the bound's scope
+prevents the move.
 A caller can widen the resulting codomain by subtyping.
 A family read only in inferred expression types can use a single closed lower bound as its
 witness. Each member of its equality class must have only subtype bounds, no independent kind
