@@ -2582,9 +2582,14 @@ impl Subst {
                     None => continue,
                 },
             };
-            // A round-trip rename can land on an outer definition of its original name.
+            // A round trip can land on an outer definition of its original name. The
+            // final read still denotes that binder, whether it was renamed or passed
+            // as a value. Retain the definition that the read stands under.
             let composed = match (composed, b.binders.get(&k)) {
                 (Mapping::Rename(to), Some(exit @ Mapping::Let(_))) if to == k => exit.clone(),
+                (Mapping::Discharge(t), Some(exit @ Mapping::Let(_))) if is_var_named(&t, &k) => {
+                    exit.clone()
+                }
                 (composed, _) => composed,
             };
             #[cfg(debug_assertions)]
@@ -7170,22 +7175,27 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_back_to_a_held_binder_keeps_its_definition() {
+    fn a_round_trip_to_a_held_binder_keeps_its_definition() {
         let solver = &mut Solver::new();
         let local = Name::fresh("local");
         let intermediate = Name::fresh("intermediate");
         let definition = HeldTerm::new(TypedExpr::lit(Lit::Int(7)));
         let forward = Subst::rename(&local, &intermediate);
-        let back = Subst::of_binders(BTreeMap::from([
-            (intermediate.clone(), Mapping::Rename(local.clone())),
-            (local.clone(), Mapping::Let(Rc::clone(&definition))),
-        ]));
-        let composed = Subst::then(solver, &forward, &back);
-        let [(name, held)] = &composed.lets_read_by([local.clone()])[..] else {
-            panic!("the composed substitution holds one definition");
-        };
-        assert_eq!(name, &local);
-        assert!(Rc::ptr_eq(held, &definition));
+        for read in [
+            Mapping::Rename(local.clone()),
+            Mapping::Discharge(Rc::new(TypedExpr::var(local.clone()))),
+        ] {
+            let back = Subst::of_binders(BTreeMap::from([
+                (intermediate.clone(), read),
+                (local.clone(), Mapping::Let(Rc::clone(&definition))),
+            ]));
+            let composed = Subst::then(solver, &forward, &back);
+            let [(name, held)] = &composed.lets_read_by([local.clone()])[..] else {
+                panic!("the composed substitution holds one definition");
+            };
+            assert_eq!(name, &local);
+            assert!(Rc::ptr_eq(held, &definition));
+        }
     }
 
     #[test]

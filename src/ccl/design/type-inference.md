@@ -3181,8 +3181,9 @@ elsewhere. An identity rename on either side leaves the binder in the frame. In 
 `then` panics on a binder for which `𝑎`'s mapping, carried through `𝑏`, and `𝑏`'s own entry
 disagree.
 
-When a rename returns a reference to its source name and the second substitution holds that
-name with a `let` exit, the composite holds the definition from that exit.
+When a composition returns a reference to its source binder, the reference still reads that
+binder whether the final step renames it or passes it as a value. If the second substitution
+holds the binder with a `let` exit, the composite holds that definition.
 
 A contribution's join can leave its binder in the frame. A place received through a parameter
 crosses the signature's earlier parameters, which the history's type stands under ([A contribution
