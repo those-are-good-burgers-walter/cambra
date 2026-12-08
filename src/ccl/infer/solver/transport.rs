@@ -166,8 +166,8 @@ pub(crate) trait Transport {
     ) -> Option<Type> {
         None
     }
-    /// A function's codomain, `c`, under the function's binder `name`: a copy opens one holding
-    /// a family application at the binder, so the application discharges by name.
+    /// Transport a function's codomain under the destination binder. The domain is still
+    /// in the source types so any terms introduced by the transport can be copied once.
     fn codomain(
         &mut self,
         solver: &mut Solver,
@@ -288,8 +288,8 @@ pub(super) fn transport_at<T: Transport + ?Sized>(
             let label = binder.map_names(|n| t.label(n));
             let domain_side = side.at_position(solver, ty, TypePosition::FunctionDomain, domain);
             let fun_kind = transport_fun_kind_at(solver, fun_kind, side, t, Some(summary));
-            let domain = transport_at(solver, domain, domain_side, t, summary);
-            let codomain = t.codomain(solver, &label, &domain, codomain, side, summary);
+            let copied_domain = transport_at(solver, domain, domain_side, t, summary);
+            let codomain = t.codomain(solver, &label, domain, codomain, side, summary);
             // A function's capabilities are what calling it does, so they cross at the
             // function's side.
             let capabilities =
@@ -297,7 +297,7 @@ pub(super) fn transport_at<T: Transport + ?Sized>(
             let out = Type::Fun {
                 binder: label,
                 fun_kind,
-                domain: Box::new(domain),
+                domain: Box::new(copied_domain),
                 codomain: Box::new(codomain),
                 capabilities,
             };

@@ -951,13 +951,9 @@ fn a_join_of_family_values_does_not_retain_one_keys_type() {
     );
 }
 
-/// A join of a family parameter's values at two keys, `g(a) if c else g(b)`, moves a fact about
-/// the instance at `a` to the instance at `b`, which `src/ccl/design/type-inference.md`, "An edge
-/// through a discharge is a fact about an instance", rules out; the record-time scope check
-/// panics on it. Without the join, `sum(g(a)) + sum(g(b))` stops at the call, whose `True` is not
-/// proven a key of the collection, and this program should stop there too.
+/// Joining two values of a family still requires each lookup to be total. The call's `True`
+/// does not carry a proof of membership in the collection's domain.
 #[test]
-#[should_panic(expected = "open bound recorded on an instance of")]
 fn a_join_of_a_family_parameter_s_values_at_two_keys() {
     check_compile_error(
         indoc! {"
