@@ -1006,23 +1006,18 @@ fn projects_a_uint_range(solver: &mut Solver, p: &crate::ccl::ty::CollectionProj
     let Type::Infer(v) = p.term.ty.peel_refinements() else {
         return false;
     };
-    // A projection reached again on the same path cannot establish a dense range.
-    if !solver.reading_sums.insert(v.uid) {
-        return false;
-    }
-    let term = solver.with_cleanup(
-        |solver| {
-            solver.reading_sums.remove(&v.uid);
-        },
-        |solver| compact_type_with(solver, &p.term.ty, true, false, false).term,
-    );
-    term.fun
-        .and_then(|f| f.binders.get(position).map(|w| w.type_kind.clone()))
-        .is_some_and(|k| match k {
-            CompactTypeKind::UIntRanges => true,
-            CompactTypeKind::Enumerated(ds) => ds.iter().all(|x| denotes_a_uint_range(solver, x)),
-            CompactTypeKind::SubtypesOf(_) | CompactTypeKind::Type => false,
-        })
+    reading_range(solver, v.uid, |solver| {
+        let term = compact_type_with(solver, &p.term.ty, true, false, false).term;
+        term.fun
+            .and_then(|f| f.binders.get(position).map(|w| w.type_kind.clone()))
+            .is_some_and(|k| match k {
+                CompactTypeKind::UIntRanges => true,
+                CompactTypeKind::Enumerated(ds) => {
+                    ds.iter().all(|x| denotes_a_uint_range(solver, x))
+                }
+                CompactTypeKind::SubtypesOf(_) | CompactTypeKind::Type => false,
+            })
+    })
 }
 
 /// Whether every member of `k` is a dense prefix range: `UIntRanges` itself, or candidates
@@ -1034,6 +1029,15 @@ fn ranges_over_uint_ranges(solver: &mut Solver, k: &crate::ccl::ty::TypeKind) ->
         TypeKind::Enumerated(ds) => ds.iter().all(|d| match d {
             Type::UIntRange(_) => true,
             Type::CollectionProjection(p) => projects_a_uint_range(solver, p),
+            // A sum can already have its binder while its candidate is still
+            // a variable. Read what reaches the candidate. Its own demands
+            // cannot establish that it denotes a dense range.
+            Type::Infer(v) => reading_range(solver, v.uid, |solver| {
+                let graph = compact_type_polarity_only(solver, d);
+                graph.rec_vars.is_empty()
+                    && graph.join_violations.is_empty()
+                    && denotes_a_uint_range(solver, &graph.term)
+            }),
             _ => false,
         }),
         TypeKind::SubtypesOf(_) | TypeKind::Type => false,
@@ -1041,6 +1045,23 @@ fn ranges_over_uint_ranges(solver: &mut Solver, k: &crate::ccl::ty::TypeKind) ->
             unreachable!("a family's kind is a family parameter's, and no witness ranges over it")
         }
     }
+}
+
+/// A variable reached twice along a range check cannot establish a range.
+fn reading_range(
+    solver: &mut Solver,
+    variable: InferVarId,
+    check: impl FnOnce(&mut Solver) -> bool,
+) -> bool {
+    if !solver.reading_ranges.insert(variable) {
+        return false;
+    }
+    solver.with_cleanup(
+        |solver| {
+            solver.reading_ranges.remove(&variable);
+        },
+        check,
+    )
 }
 
 /// The domains a compacted **data**-function domain position denotes, as types.
@@ -3231,8 +3252,8 @@ fn compact_type_reading(
     if collapse
         && !capability_vars
         && !origins
-        // A range projection cuts cycles at the variables on its current path.
-        && solver.reading_sums.is_empty()
+        // A range check cuts cycles at the variables on its current path.
+        && solver.reading_ranges.is_empty()
         && let Some(mut fixed) = solver.fixed_graph.take()
     {
         let term = compact_walk(solver, ty, &mut fixed.0);

@@ -326,9 +326,8 @@ pub struct Solver {
     pub(crate) binder_domains: HashMap<crate::ccl::Name, Type>,
     /// The definitions of transparent lexical binders, keyed by their uniquified names.
     pub(crate) lexical_definitions: HashMap<crate::ccl::Name, Rc<crate::ccl::ty::HeldTerm>>,
-    /// The variables whose sums are being read, so a cycle through them answers no
-    /// (`compact`'s `projects_a_uint_range`).
-    pub(crate) reading_sums: HashSet<InferVarId>,
+    /// The variables being read to establish a dense range. A cycle cannot establish one.
+    pub(crate) reading_ranges: HashSet<InferVarId>,
     /// The distinct closed atoms met with each hash, in the order met, each with the definitions
     /// it reads, which tells apart two unequal atoms whose hashes collide
     /// ([`crate::ccl::infer::solver::compact::ClosedAtom`]).
@@ -565,7 +564,7 @@ impl Solver {
             pending_memberships: Vec::new(),
             binder_domains: Default::default(),
             lexical_definitions: Default::default(),
-            reading_sums: Default::default(),
+            reading_ranges: Default::default(),
             closed_atoms: HashMap::new(),
             transport_memo: None,
             fixed_graph: None,
