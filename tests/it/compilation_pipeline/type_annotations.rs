@@ -2715,6 +2715,16 @@ fn a_returned_index_rejects_a_different_key_type() {
     "},
     35
 )]
+#[case::a_forwarded_filtered_box_through_a_result_hole(
+    indoc! {"
+        def f(n: Int) => _ |=> Int:
+            def g(p: Int) => _ |=> Int:
+                box([x for x in [1, 2, 3] if x > p])
+            g(n)
+        sum(f(1)) + 10 * sum(f(2))
+    "},
+    35
+)]
 // A sum whose filtered arm's domain reads the definition's own names, the parameter and the
 // filter's source, leaves the definition through the hole at its result. Each call reads the
 // domain at its own argument.

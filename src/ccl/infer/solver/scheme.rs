@@ -683,6 +683,15 @@ impl SchemeUse {
             |solver, copying| copying.subtype_requirement(solver, r),
         );
         self.read_relation(solver, &mut relation);
+        if let (Some(source), Some(instance)) = (&r.context, &mut relation.context) {
+            instance
+                .lexical
+                .extend(source.lexical.iter().map(|(name, _)| {
+                    let name = self.cache.label_name(name);
+                    let definition = Rc::clone(&solver.lexical_definitions[&name]);
+                    (name, definition)
+                }));
+        }
         relation
     }
 

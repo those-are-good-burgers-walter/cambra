@@ -1607,9 +1607,9 @@ their dependencies. A projection or family application reads its operand in the 
 when it holds that comparison's binder types and lexical definitions.
 
 Instantiation gives the lexical definitions the same copied names as their uses before any
-of the subtype premises are drawn. Closing a bound can bring another binder into a comparison.
-A refinement may then read that binder's definition while the binder is in the comparison's
-scope.
+of the subtype premises are drawn. The premise compares its types and guard through the scope's
+`let` exits, so any bounds it records carry the definitions outside the comparison. Closing a
+bound can bring another binder into scope, where refinements can read its definition.
 
 A function-kind parameter declares a pin (possibly unpinned) and any names of
 its witness binders. Its declaration has no solver home. A type parameter can name that

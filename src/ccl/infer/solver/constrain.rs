@@ -709,7 +709,6 @@ pub(crate) fn constrain_subtype_premise(
             .map(|(name, ty)| (name.clone(), ty.clone(), Subst::id()))
             .collect(),
     };
-    let (sl, sr) = (&context.lower, &context.upper);
     solver.proxies.walk();
     solver.write(|solver| {
         if cache.derivation == Derivation::LiveSolve {
@@ -721,10 +720,26 @@ pub(crate) fn constrain_subtype_premise(
                     .or_insert_with(|| domain.clone());
             }
         }
+        // Keep the definitions on any bounds this comparison records. Later reads can
+        // reach those bounds outside this premise's scope.
+        let mut exits = Subst::id();
+        for (name, definition) in &context.lexical {
+            let exit = Subst::let_exit(name.clone(), Rc::clone(definition));
+            exits = Subst::then(solver, &exit, &exits);
+        }
+        let frames = (!exits.is_id()).then(|| {
+            (
+                Subst::then(solver, &context.lower, &exits),
+                Subst::then(solver, &context.upper, &exits),
+            )
+        });
+        let (sl, sr) = frames
+            .as_ref()
+            .map_or((&context.lower, &context.upper), |(sl, sr)| (sl, sr));
         cache.with_scoped_binders(context.binders.iter().map(|(n, _)| n.clone()), |cache| {
             if let Some(guard) = &context.guard {
                 let refs = Ambient::forced(solver, sl, lhs.refinements());
-                let guard = Ambient::of_guard(solver, guard, &Subst::id());
+                let guard = Ambient::of_guard(solver, guard, &exits);
                 constrain_refined(
                     solver,
                     lhs,
