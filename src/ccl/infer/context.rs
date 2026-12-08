@@ -4110,6 +4110,9 @@ impl InferCtx {
             .map(|_| {
                 (loops.len() > 1).then(|| {
                     let at = Name::fresh("__key");
+                    self.solver
+                        .binder_domains
+                        .insert(at.clone(), key_domain.clone());
                     let read_at = InferVar::fresh_in(
                         &mut self.solver,
                         self.level,

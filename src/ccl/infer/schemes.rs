@@ -532,6 +532,7 @@ pub(super) fn uncurried_value_at_its_tuple(
         unreachable!("uncurry's scheme is keyed by a dependent tuple")
     };
     let p = crate::ccl::Name::fresh("__uncurry_p");
+    solver.binder_domains.insert(p.clone(), (*tuple).clone());
     let project = |j: usize, ty: &Type| {
         crate::ccl::TypedExpr::apply(
             crate::ccl::TypedExpr::var(&p).with_ty((*tuple).clone()),
