@@ -370,20 +370,6 @@ fn acting_on_kind<'a>(k: &FunKind, subst: &'a Subst) -> Cow<'a, Subst> {
 }
 
 impl FunKind {
-    /// The binder names an instantiated native premise uses after its types
-    /// have been transported over the same renames.
-    pub(crate) fn renaming_premise_witnesses(
-        mut self,
-        renames: &std::collections::HashMap<WitnessId, WitnessId>,
-    ) -> Self {
-        for w in self.witnesses_mut() {
-            if let Some(to) = renames.get(w.id()) {
-                *w = w.renamed(*to);
-            }
-        }
-        self
-    }
-
     /// The Σ binders this kind carries — empty for everything but a sum-carrying
     /// [`FunKind::Data`]. Outermost first.
     pub fn witnesses(&self) -> &[Witness] {

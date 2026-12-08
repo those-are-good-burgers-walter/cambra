@@ -163,6 +163,8 @@ pub(crate) trait Transport {
     fn label(&mut self, name: &Name) -> Name;
     /// The binder a witness reference names.
     fn witness(&mut self, w: &WitnessId) -> WitnessId;
+    /// Enter a function's own witness binders before transporting their ranges and references.
+    fn bind_witness(&mut self, _w: &WitnessId) {}
     /// A channel domain introduced at `at`.
     fn chan_dom(&mut self, solver: &mut Solver, ty: &Type) -> Type;
     /// An opened type parameter.
@@ -310,6 +312,9 @@ pub(super) fn transport_at<T: Transport + ?Sized>(
         } => {
             let label = binder.map_names(|n| t.label(n));
             let domain_side = side.at_position(solver, ty, TypePosition::FunctionDomain, domain);
+            for witness in fun_kind.witnesses() {
+                t.bind_witness(witness.id());
+            }
             let fun_kind = transport_fun_kind_at(solver, fun_kind, side, t, Some(summary));
             let copied_domain = transport_at(solver, domain, domain_side, t, summary);
             let codomain = t.codomain(solver, &label, domain, codomain, side, summary);
@@ -407,7 +412,11 @@ fn transport_fun_kind_at<T: Transport + ?Sized>(
         FunKind::Data(Some(witnesses)) => FunKind::Data(Some(Rc::new(
             witnesses
                 .iter()
-                .map(|w| w.map_types(|c| transport_in(solver, c, Side::Both, t, summary)))
+                .map(|w| {
+                    let binder = t.witness(w.id());
+                    w.map_types(|c| transport_in(solver, c, Side::Both, t, summary))
+                        .renamed(binder)
+                })
                 .collect(),
         ))),
         FunKind::Var(k) => FunKind::Var(t.kind(solver, k, side)),

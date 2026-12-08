@@ -673,8 +673,7 @@ impl SchemeUse {
                     let owner =
                         freshen_handle(solver, self.cutoff, &b.owner, self.at, &mut self.cache);
                     let other =
-                        freshen_fun_kind(solver, &b.other, self.cutoff, self.at, &mut self.cache)
-                            .renaming_premise_witnesses(&self.cache.witnesses);
+                        freshen_fun_kind(solver, &b.other, self.cutoff, self.at, &mut self.cache);
                     let frame = freshen_subst_payloads(
                         solver,
                         self.cutoff,
@@ -1480,19 +1479,16 @@ pub struct FreshenCache {
     /// Original quantified channel-domain name → its instance name. Re-emission supplies
     /// the names of result channels already minted by the use that it specializes.
     chan_doms: HashMap<crate::ccl::Name, crate::ccl::Name>,
-    /// Original kind-variable binder → the copy's binder at the same position.
+    /// A witness binder's name in this copy.
     ///
     /// A kind variable's binders are quantified with it: they are the scope its edges
     /// rename into (`src/ccl/design/type-inference.md`, "A consumer's binders are a scope,
     /// not a name"), and the references naming them live in the bounds this freshening
     /// copies. Carrying a reference across without the rename leaves the copy's bounds
-    /// spelling the definition's binder, which nothing below the copy binds — the same
-    /// α-conversion [`Type::renaming_sum`] performs for a written sum and
-    /// [`chan_doms`](Self::chan_doms) for a rigid channel name.
+    /// spelling the definition's binder. Written sums use the same correspondence for
+    /// their binders, ranges and the parts of the function that read them.
     witnesses: HashMap<WitnessId, WitnessId>,
     witness_revision: u64,
-    /// The names this freshening gives explicit sum binders.
-    sum_witnesses: HashMap<WitnessId, WitnessId>,
     /// Original type parameter → what this copy stands it at
     /// (`src/ccl/design/type-parameters.md`, "Instantiation" and "Specialization").
     ///
@@ -1745,11 +1741,12 @@ impl FreshenCache {
     }
 
     fn reserve_sum_witness(&mut self, from: WitnessId) {
-        let to = *self
-            .sum_witnesses
-            .entry(from)
-            .or_insert_with(|| WitnessId(crate::ccl::infer_var::fresh_witness_binder_id()));
-        self.record_witness(from, to);
+        if !self.witnesses.contains_key(&from) {
+            self.record_witness(
+                from,
+                WitnessId(crate::ccl::infer_var::fresh_witness_binder_id()),
+            );
+        }
     }
 
     fn record_witness(&mut self, from: WitnessId, to: WitnessId) {
@@ -1932,16 +1929,9 @@ fn freshen_fun_kind(
     target: FreshenLevel,
     cache: &mut FreshenCache,
 ) -> FunKind {
-    match fun_kind {
-        FunKind::Compute | FunKind::Data(None) => fun_kind.clone(),
-        FunKind::Data(Some(witnesses)) => FunKind::Data(Some(Rc::new(
-            witnesses
-                .iter()
-                .map(|w| w.map_types(|t| freshen_above(solver, lim, t, target, cache)))
-                .collect(),
-        ))),
-        FunKind::Var(kv) => FunKind::Var(freshen_handle(solver, lim, kv, target, cache)),
-    }
+    Copying::with(solver, lim, target, cache, |solver, copying| {
+        super::transport::transport_fun_kind(solver, fun_kind, Side::Both, copying)
+    })
 }
 
 /// `r` as this freshening copies it ([`super::transport::transport_requirement`]).
@@ -3346,11 +3336,13 @@ impl super::transport::Transport for Copying<'_> {
         self.cache.label_name(name)
     }
 
-    // A kind variable's binder is re-minted with the variable ([`copy_var`]). The cache
-    // carries that rename to references in its type and in the bounds copied with it.
-    // A written sum substitutes its binder's rename on the way out of [`Self::function`].
+    // Scopes, ranges and references use the same correspondence.
     fn witness(&mut self, w: &WitnessId) -> WitnessId {
         self.cache.witnesses.get(w).copied().unwrap_or(*w)
+    }
+
+    fn bind_witness(&mut self, w: &WitnessId) {
+        self.cache.reserve_sum_witness(*w);
     }
 
     // A channel domain minted inside the generalized definition (level > lim) is quantified
@@ -3542,31 +3534,33 @@ impl super::transport::Transport for Copying<'_> {
     }
 
     fn function(&mut self, solver: &mut Solver, out: Type) -> Type {
-        // The parts of a function whose kind may bind witnesses sit under those binders.
         if let Type::Fun {
+            binder,
             fun_kind,
             domain,
             codomain,
             ..
         } = &out
         {
+            // The copied parts stand under the copy's witnesses.
             let owned = |v: &InferVar| self.cache.allocations.contains(v);
             InferVar::place_parts_under_where(solver, domain, fun_kind, &owned);
             InferVar::place_parts_under_where(solver, codomain, fun_kind, &owned);
+
+            // A later generalization can use a copied parameter as a family's index.
+            if binder
+                .names()
+                .any(|name| !solver.binder_domains.contains_key(name))
+            {
+                let binder = crate::ccl::subst::named_binder(binder);
+                for (name, ty) in
+                    crate::ccl::subst::binder_scope(solver, &binder, domain, crate::ccl::Ids::Fresh)
+                {
+                    solver.binder_domains.entry(name).or_insert(ty);
+                }
+            }
         }
-        // Repeated copies of a written sum in one freshening name one witness. Separate
-        // instantiations of `box`'s scheme give its sum distinct names.
-        if out.sum().is_some() {
-            out.renaming_sum(solver, |w| {
-                let id =
-                    *self.cache.sum_witnesses.entry(*w.id()).or_insert_with(|| {
-                        WitnessId(crate::ccl::infer_var::fresh_witness_binder_id())
-                    });
-                w.renamed(id)
-            })
-        } else {
-            out
-        }
+        out
     }
 
     // The obligation of the call a term makes: the use's copy of it, as its types hold the use's
@@ -4931,6 +4925,15 @@ mod tests {
         assert_ne!(witness(&first), witness(&sum));
         assert_ne!(witness(&first), witness(&other));
         assert_eq!(again.domain(), Some(Type::WitnessRef(witness(&first))));
+        let Some(Type::Infer(result)) = first.codomain() else {
+            panic!("the copied result is an inference variable");
+        };
+        assert_eq!(
+            result.witness_scopes(solver),
+            &[crate::ccl::infer_var::WitnessScope::Binders(vec![witness(
+                &first
+            )])]
+        );
     }
 
     #[test]

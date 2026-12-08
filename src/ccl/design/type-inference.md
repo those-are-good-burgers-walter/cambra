@@ -1157,6 +1157,9 @@ copy and does not extend the correspondence.
 The inventory visits each shared telescope entry once.
 With the binder correspondence fixed, copies of a shared scope reuse its renamed telescope.
 Renaming a copied bound edits each uniquely owned discharge template at its existing node IDs.
+Copying a concrete sum uses its witness correspondence for the binders, their ranges and the
+types under them. A copied function records its parameter domains at its copied names so a
+later generalization can declare the indices at those domains.
 
 A copy plan separates variable allocation from installation of recorded facts (`CopyPlan`). A
 variable and each handle in its fixed part are allocated and registered before the plan installs
