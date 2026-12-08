@@ -3076,14 +3076,12 @@ impl SubtypeRequirement {
         }
     }
 
-    pub(crate) fn defined_family(&self) -> Option<&FamilyApp> {
-        if !self.defines_family {
-            return None;
-        }
-        let Type::FamilyApp(family) = &self.lower else {
-            unreachable!("a defining equality names a family at its indices");
-        };
-        Some(family)
+    pub(crate) fn defined_parameter(&self) -> Option<(&TypeParam, &[FamilyArg])> {
+        self.defines_family.then(|| {
+            self.lower
+                .applied_parameter()
+                .expect("a defining equality names a parameter at its indices")
+        })
     }
 
     pub fn at(
@@ -6647,6 +6645,15 @@ impl Type {
         match self.former() {
             Type::Fun { fun_kind, .. } => Some(fun_kind.clone()),
             Type::Infer(v) => Some(FunKind::Var(Rc::clone(v.fun_kind()))),
+            _ => None,
+        }
+    }
+
+    /// The parameter and the index arguments at this occurrence.
+    pub(crate) fn applied_parameter(&self) -> Option<(&TypeParam, &[FamilyArg])> {
+        match self {
+            Type::Param(parameter) => Some((parameter, &[])),
+            Type::FamilyApp(app) => Some((&app.param, &app.args)),
             _ => None,
         }
     }

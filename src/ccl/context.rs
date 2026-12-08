@@ -4301,7 +4301,7 @@ mod tests {
         assert!(
             poly.subtypes
                 .iter()
-                .filter(|p| p.defined_family().is_some())
+                .filter(|p| p.defined_parameter().is_some())
                 .all(|p| p
                     .context
                     .as_ref()

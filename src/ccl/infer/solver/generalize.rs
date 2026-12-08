@@ -2178,14 +2178,6 @@ pub(super) fn generalize(
     poly
 }
 
-fn projection_parameter_at(ty: &Type) -> Option<(&TypeParam, &[crate::ccl::ty::FamilyArg])> {
-    match ty {
-        Type::Param(parameter) => Some((parameter, &[])),
-        Type::FamilyApp(app) => Some((&app.param, &app.args)),
-        _ => None,
-    }
-}
-
 #[derive(Default)]
 struct BodyProjectionReads {
     types: HashMap<TypeParamId, usize>,
@@ -2227,7 +2219,7 @@ impl HeldVisitor for BodyProjectionReads {
         }
     }
     fn type_node(&mut self, ty: &Type) {
-        if let Some((parameter, _)) = projection_parameter_at(ty) {
+        if let Some((parameter, _)) = ty.applied_parameter() {
             *self.types.entry(parameter.id).or_default() += 1;
         }
     }
@@ -2257,7 +2249,9 @@ fn project_result_bound(
     else {
         return;
     };
-    if !projection_parameter_at(TypeLet::peel(codomain).1)
+    if !TypeLet::peel(codomain)
+        .1
+        .applied_parameter()
         .is_some_and(|(p, _)| generated.contains(&p.id))
     {
         return;
@@ -2271,7 +2265,7 @@ fn project_result_bound(
         .enumerate()
         .filter(|(_, premise)| !premise.defines_family)
         .filter_map(|(index, premise)| {
-            let (parameter, indices) = projection_parameter_at(&premise.upper)?;
+            let (parameter, indices) = premise.upper.applied_parameter()?;
             Some((parameter.id, (index, premise, indices)))
         })
         .collect();
@@ -2289,7 +2283,7 @@ fn project_result_bound(
 
     loop {
         let (lets, result_body) = TypeLet::peel(&result);
-        let Some((parameter, args)) = projection_parameter_at(result_body) else {
+        let Some((parameter, args)) = result_body.applied_parameter() else {
             break;
         };
         let id = parameter.id;
@@ -2601,7 +2595,7 @@ impl HeldVisitor for ParameterReads {
     }
 }
 
-/// A private family can take an equal view at every index. A definition must
+/// A generated parameter can take an equal view at every index. A definition must
 /// also preserve the function-kind constraints of the original parameter.
 fn projected_type_aliases(
     poly: &PolyType,
@@ -2626,7 +2620,7 @@ fn projected_type_aliases(
     let defined: HashSet<_> = poly
         .subtypes
         .iter()
-        .filter_map(|r| r.defined_family().map(|app| app.param.id))
+        .filter_map(|r| r.defined_parameter().map(|(param, _)| param.id))
         .chain(poly.result_barriers.iter().map(|b| b.parameter))
         .collect();
 
@@ -2635,23 +2629,19 @@ fn projected_type_aliases(
         .iter()
         .enumerate()
         .filter_map(|(vertex, endpoint)| {
-            let Type::FamilyApp(family) = &endpoint.ty else {
-                return None;
-            };
-            let id = family.param.id;
+            let (parameter, args) = endpoint.ty.applied_parameter()?;
+            let id = parameter.id;
             if !endpoint.frame.is_id() || !generated.contains(&id) || defined.contains(&id) {
                 return None;
             }
             let binding = bindings.get(&id)?;
             let binders = &graph.scopes[endpoint.scope].binders;
             let indices = &binding.indices;
-            if family.args.len() != binders.len() || family.args.len() != indices.len() {
+            if args.len() != binders.len() || args.len() != indices.len() {
                 return None;
             }
-            let domains = family.param.index_domains();
-            family
-                .args
-                .iter()
+            let domains = parameter.index_domains();
+            args.iter()
                 .zip(domains)
                 .zip(indices)
                 .all(|((arg, domain), index)| {
@@ -2741,6 +2731,8 @@ fn projected_type_aliases(
                     let frame = &graph.vertices[vertex].frame;
                     if frame.is_id() {
                         scopes == anchor_scopes
+                    } else if bindings[&id].indices.is_empty() {
+                        false
                     } else {
                         let term = match anchor_scopes {
                             [] => frame.top_elimination_term(),
@@ -2770,7 +2762,7 @@ fn projected_type_aliases(
 }
 
 /// Apply a definition readable in the scheme's own types at every reference to
-/// its family. A witness projection that needs the caller's kinds stays scoped
+/// its parameter. A witness projection that needs the caller's kinds stays scoped
 /// in its defining premise.
 fn substitute_family_definitions(solver: &mut Solver, poly: &mut PolyType) -> bool {
     use crate::ccl::{Ids, TypedExprNode, subst::binder_arguments};
@@ -2812,10 +2804,8 @@ fn substitute_family_definitions(solver: &mut Solver, poly: &mut PolyType) -> bo
         }
 
         fn replace_type(&mut self, ty: &Type) -> Option<Type> {
-            let Type::FamilyApp(app) = ty else {
-                return None;
-            };
-            let definition = self.families.get(&app.param.id)?;
+            let (parameter, _) = ty.applied_parameter()?;
+            let definition = self.families.get(&parameter.id)?;
             definition
                 .indices
                 .is_empty()
@@ -2852,9 +2842,9 @@ fn substitute_family_definitions(solver: &mut Solver, poly: &mut PolyType) -> bo
                 && relation
                     .context
                     .as_ref()
-                    .is_some_and(|scope| scope.upper.is_term_substitution())
+                    .is_none_or(|scope| scope.upper.is_term_substitution())
         })
-        .map(|relation| (relation.defined_family().unwrap().param.id, relation))
+        .map(|relation| (relation.defined_parameter().unwrap().0.id, relation))
         .collect();
     if equations.is_empty() {
         return false;
@@ -2874,9 +2864,9 @@ fn substitute_family_definitions(solver: &mut Solver, poly: &mut PolyType) -> bo
             return true;
         };
         let indices: Vec<_> = equation
-            .defined_family()
+            .defined_parameter()
             .unwrap()
-            .args
+            .1
             .iter()
             .map(|arg| {
                 let TypedExprNode::Var(name) = &arg.term.node else {
@@ -2885,11 +2875,14 @@ fn substitute_family_definitions(solver: &mut Solver, poly: &mut PolyType) -> bo
                 name.clone()
             })
             .collect();
-        let frame = &equation.context.as_ref().unwrap().upper;
-        let mut body = frame
-            .acting_on_type(&equation.upper)
-            .copying(Ids::Fresh)
-            .apply_type_in(rewrite.solver, &equation.upper);
+        let mut body = equation.upper;
+        if let Some(context) = &equation.context {
+            body = context
+                .upper
+                .acting_on_type(&body)
+                .copying(Ids::Fresh)
+                .apply_type_in(rewrite.solver, &body);
+        }
         body.rewrite_held(&mut rewrite);
         let reads = crate::ccl::free_names::possible_among_in_type(&indices, &body);
         let indices = indices
@@ -2919,10 +2912,10 @@ fn retain_used_definitions(poly: &mut PolyType, defined: &HashSet<TypeParamId>) 
     let mut equations: HashMap<_, _> = poly
         .subtypes
         .extract_if(.., |r| {
-            r.defined_family()
-                .is_some_and(|app| defined.contains(&app.param.id))
+            r.defined_parameter()
+                .is_some_and(|(param, _)| defined.contains(&param.id))
         })
-        .map(|r| (r.defined_family().unwrap().param.id, r))
+        .map(|r| (r.defined_parameter().unwrap().0.id, r))
         .collect();
     if equations.is_empty() {
         return;
@@ -5099,6 +5092,65 @@ mod tests {
     }
 
     #[rstest::rstest]
+    #[case::equal(true)]
+    #[case::only_a_lower_bound(false)]
+    fn a_parameter_without_indices_uses_its_equal_type(#[case] reciprocal: bool) {
+        use crate::ccl::ty::{PolyParam, TypeKind};
+
+        let domain = Type::UIntRange(3);
+        let parameter = TypeParam::opened_family("Keys", 1, None, None, vec![]);
+        let keys = Type::Param(Rc::clone(&parameter));
+        let mut scheme = PolyScheme::poly(0, keys.clone());
+        let poly = Rc::make_mut(&mut scheme.polymorphic);
+        poly.params.push(PolyParam {
+            param: Rc::clone(&parameter),
+            kind: TypeKind::Type,
+            bound_at: None,
+            lower: Vec::new(),
+            upper: Vec::new(),
+        });
+        let scope = Telescope::empty();
+        let kind = FunKindVar::quantified(1, scope.clone(), KindPin::Unpinned, vec![], None);
+        poly.function_kinds.parameters.push(Rc::clone(&kind));
+        poly.function_kinds.bindings.push(TypeParameterBinding {
+            parameter: parameter.id,
+            kind,
+            indices: Vec::new(),
+            witness_scopes: Vec::new(),
+        });
+        poly.subtypes
+            .push(SubtypeRequirement::new(domain.clone(), keys.clone()));
+        if reciprocal {
+            poly.subtypes
+                .push(SubtypeRequirement::new(keys.clone(), domain.clone()));
+        }
+
+        let mut graph = SubtypeGraph::new(&poly.subtypes);
+        minimize_kind_relations(
+            poly,
+            &scope,
+            &HashSet::new(),
+            &HashSet::from([parameter.id]),
+            &mut graph,
+        );
+        poly.subtypes = graph.basis();
+        assert_eq!(
+            substitute_family_definitions(&mut Solver::new(), poly),
+            reciprocal
+        );
+        if reciprocal {
+            assert_eq!(poly.body, domain);
+            assert!(poly.params.is_empty());
+            assert!(poly.subtypes.is_empty());
+            assert!(poly.function_kinds.is_empty());
+        } else {
+            assert_eq!(poly.body, keys);
+            assert_eq!(poly.params.len(), 1);
+            assert_eq!(poly.subtypes.len(), 1);
+        }
+    }
+
+    #[rstest::rstest]
     #[case::equality_in_the_declared_scope(true, false)]
     #[case::only_one_direction(false, false)]
     #[case::enclosing_witness_is_still_in_scope(true, true)]
@@ -5196,7 +5248,7 @@ mod tests {
             let [definition] = poly.subtypes.as_slice() else {
                 panic!("expected one definition of the shared projection");
             };
-            assert_eq!(definition.defined_family().unwrap().param.id, params[1].id);
+            assert_eq!(definition.defined_parameter().unwrap().0.id, params[1].id);
             assert_eq!(definition.context.as_ref().unwrap().upper, projection);
         } else {
             assert!(poly.subtypes.iter().all(|r| !r.defines_family));

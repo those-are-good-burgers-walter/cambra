@@ -432,8 +432,8 @@ impl PolyScheme {
             );
         }
         for (index, relation) in self.polymorphic.subtypes.iter().enumerate() {
-            if let Some(family) = relation.defined_family() {
-                cache.projected_families.insert(family.param.id, index);
+            if let Some((parameter, _)) = relation.defined_parameter() {
+                cache.projected_families.insert(parameter.id, index);
             }
         }
         for barrier in &self.polymorphic.result_barriers {
@@ -3102,9 +3102,8 @@ impl<'a> Copying<'a> {
                     (
                         match (definition, &kind_binding) {
                             (Some(definition), _) => {
-                                let family = definition.defined_family().unwrap();
-                                let crate::ccl::TypedExprNode::Var(name) =
-                                    &family.args[i].term.node
+                                let (_, indices) = definition.defined_parameter().unwrap();
+                                let crate::ccl::TypedExprNode::Var(name) = &indices[i].term.node
                                 else {
                                     unreachable!("the equation defines the family at its indices");
                                 };
