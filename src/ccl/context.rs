@@ -4342,6 +4342,23 @@ mod tests {
     }
 
     #[test]
+    fn a_module_check_exposes_a_returned_comprehensions_collection_type() {
+        let poly = infer_definition_scheme(
+            indoc::indoc! {"
+                pub def scale(k: Int):
+                    [v * k for v in [1, 2]]
+            "},
+            "scale",
+        );
+        let result = poly.body.codomain().expect("the type of scale's result");
+        assert!(matches!(
+            result.fun_kind(),
+            Some(crate::ccl::ty::FunKind::Data(None))
+        ));
+        assert_eq!(result.domain(), Some(Type::index_range(2)));
+    }
+
+    #[test]
     fn a_module_check_uses_the_family_bound_of_a_group_at_one_key() {
         let poly = infer_definition_scheme(
             indoc::indoc! {"

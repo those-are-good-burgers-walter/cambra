@@ -2167,8 +2167,7 @@ pub(super) fn generalize(
     poly
 }
 
-/// At a compute result, an otherwise unread parameter can take its sole
-/// lower bound. A caller can still widen the result by ordinary subtyping.
+/// A compute result can take its sole lower type through each unobserved parameter.
 fn project_result_bound(
     solver: &mut Solver,
     definition: &Telescope,
@@ -2176,7 +2175,7 @@ fn project_result_bound(
     poly: &mut PolyType,
 ) {
     use crate::ccl::subst::{binder_arguments, close_at_binder, named_binder, open_at_binder_in};
-    use crate::ccl::ty::{FunKind, cmp_type_for_term};
+    use crate::ccl::ty::{FunKind, TypeLet, cmp_type_for_term};
     use crate::ccl::{Ids, TypedExprNode};
 
     fn parameter_at(ty: &Type) -> Option<(&TypeParam, &[crate::ccl::ty::FamilyArg])> {
@@ -2197,94 +2196,25 @@ fn project_result_bound(
     else {
         return;
     };
-    let Some((parameter, _)) = parameter_at(codomain) else {
-        return;
-    };
-    let id = parameter.id;
-    if !generated.contains(&id)
-        || poly
-            .result_barriers
-            .iter()
-            .any(|barrier| barrier.parameter == id)
-    {
-        return;
-    }
-    let Some(binding) = poly
-        .function_kinds
-        .bindings
-        .iter()
-        .find(|binding| binding.parameter == id)
-    else {
-        return;
-    };
-    let kind = binding.kind.uid;
-    if !binding.witness_scopes.is_empty()
-        || !binding.kind.is_quantified()
-        || binding.kind.has_quantified_names()
-        || binding.kind.binders_of().is_some()
-    {
+    if !parameter_at(TypeLet::peel(codomain).1).is_some_and(|(p, _)| generated.contains(&p.id)) {
         return;
     }
 
-    let Some((position, premise, indices)) =
-        poly.subtypes.iter().enumerate().find_map(|(i, premise)| {
-            let (p, indices) = parameter_at(&premise.upper)?;
-            (!premise.defines_family && p.id == id).then_some((i, premise, indices))
-        })
-    else {
-        return;
-    };
-    let scope = premise
-        .context
-        .as_deref()
-        .map_or(&[][..], |scope| scope.binders.as_slice());
-    if premise.context.as_ref().is_some_and(|scope| {
-        scope.guard.is_some() || !scope.upper.is_id() || !scope.lower.is_term_substitution()
-    }) || indices.len() != scope.len()
-        || !scope.iter().map(|(name, _)| name).eq(&binding.indices)
-        || !indices
-            .iter()
-            .zip(scope)
-            .zip(parameter.index_domains())
-            .all(|((arg, (name, domain)), declared)| {
-                matches!(&arg.term.node, TypedExprNode::Var(n) if n == name)
-                    && cmp_type_for_term(&arg.term.ty, domain).is_eq()
-                    && cmp_type_for_term(domain, declared).is_eq()
-            })
-    {
-        return;
-    }
-
-    // The producer must already give the entire kind of the result. A sum's
-    // ranges or a kind still awaiting evidence can carry independent demands.
-    let producer_pin = match premise.lower.fun_kind_of() {
-        Some(FunKind::Compute) => KindPin::Compute,
-        Some(FunKind::Data(None)) => KindPin::Plain,
-        None if premise.lower.has_no_fun_kind() => KindPin::Unpinned,
-        _ => return,
-    };
-    if binding.kind.quantified_pin().join(producer_pin.clone()) != producer_pin {
-        return;
-    }
-
+    #[derive(Default)]
     struct Reads {
-        parameter: TypeParamId,
-        kind: FunKindVarId,
-        type_reads: usize,
-        kind_reads: usize,
+        types: HashMap<TypeParamId, usize>,
+        kinds: HashMap<FunKindVarId, usize>,
         terms: HashSet<*const HeldTerm>,
     }
     impl HeldVisitor for Reads {
         fn held(&mut self, held: Held) {
-            if let Held::FunKind(kind) = held
-                && kind.binders_owner().uid == self.kind
-            {
-                self.kind_reads += 1;
+            if let Held::FunKind(kind) = held {
+                *self.kinds.entry(kind.binders_owner().uid).or_default() += 1;
             }
         }
         fn type_node(&mut self, ty: &Type) {
-            if parameter_at(ty).is_some_and(|(p, _)| p.id == self.parameter) {
-                self.type_reads += 1;
+            if let Some((parameter, _)) = parameter_at(ty) {
+                *self.types.entry(parameter.id).or_default() += 1;
             }
         }
         fn enter_term(&mut self, term: &Rc<HeldTerm>) -> bool {
@@ -2292,47 +2222,120 @@ fn project_result_bound(
         }
     }
 
-    let mut reads = Reads {
-        parameter: id,
-        kind,
-        type_reads: 0,
-        kind_reads: 0,
-        terms: HashSet::new(),
-    };
+    let mut reads = Reads::default();
     poly.walk_held(&mut reads);
-    // The codomain and its upper incidence, and the kind declaration and binding.
-    if reads.type_reads != 2 || reads.kind_reads != 2 {
-        return;
-    }
+    let mut bounds: HashMap<_, _> = poly
+        .subtypes
+        .iter()
+        .enumerate()
+        .filter(|(_, premise)| !premise.defines_family)
+        .filter_map(|(index, premise)| {
+            let (parameter, indices) = parameter_at(&premise.upper)?;
+            Some((parameter.id, (index, premise, indices)))
+        })
+        .collect();
+    let bindings: HashMap<_, _> = poly
+        .function_kinds
+        .bindings
+        .iter()
+        .map(|binding| (binding.parameter, binding))
+        .collect();
+    let barriers: HashSet<_> = poly.result_barriers.iter().map(|b| b.parameter).collect();
+    let mut removed_bounds = HashSet::new();
+    let mut removed_parameters = HashSet::new();
+    let mut removed_kinds = HashSet::new();
+    let mut result = open_at_binder_in(solver, &named_binder(binder), domain, codomain, Ids::Fresh);
 
-    let producer = &premise.lower;
-    let mut result = premise.context.as_ref().map_or_else(
-        || producer.clone(),
-        |scope| {
+    loop {
+        let (lets, result_body) = TypeLet::peel(&result);
+        let Some((parameter, args)) = parameter_at(result_body) else {
+            break;
+        };
+        let id = parameter.id;
+        let Some(binding) = bindings.get(&id) else {
+            break;
+        };
+        let kind = &binding.kind;
+        // The head occurs only in the result chain and as the upper endpoint of its own bound.
+        // Its kind occurs only in the declaration and the binding to that head.
+        if !generated.contains(&id)
+            || barriers.contains(&id)
+            || reads.types.get(&id) != Some(&2)
+            || reads.kinds.get(&kind.uid) != Some(&2)
+            || !binding.witness_scopes.is_empty()
+            || !kind.is_quantified()
+            || kind.has_quantified_names()
+            || kind.binders_of().is_some()
+        {
+            break;
+        }
+        let Some((position, premise, indices)) = bounds.remove(&id) else {
+            break;
+        };
+        let scope = premise
+            .context
+            .as_deref()
+            .map_or(&[][..], |scope| scope.binders.as_slice());
+        if premise.context.as_ref().is_some_and(|scope| {
+            scope.guard.is_some() || !scope.upper.is_id() || !scope.lower.is_term_substitution()
+        }) || indices.len() != scope.len()
+            || !scope.iter().map(|(name, _)| name).eq(&binding.indices)
+            || !indices
+                .iter()
+                .zip(scope)
+                .zip(parameter.index_domains())
+                .all(|((arg, (name, domain)), declared)| {
+                    matches!(&arg.term.node, TypedExprNode::Var(n) if n == name)
+                        && cmp_type_for_term(&arg.term.ty, domain).is_eq()
+                        && cmp_type_for_term(domain, declared).is_eq()
+                })
+        {
+            break;
+        }
+        let pin = kind.quantified_pin();
+        if pin != KindPin::Unpinned {
+            let producer = match premise.lower.fun_kind_of() {
+                Some(FunKind::Compute) => KindPin::Compute,
+                Some(FunKind::Data(None)) => KindPin::Plain,
+                _ => break,
+            };
+            if pin.join(producer.clone()) != producer {
+                break;
+            }
+        }
+
+        let producer = premise.context.as_ref().map_or_else(
+            || premise.lower.clone(),
+            |scope| {
+                scope
+                    .lower
+                    .acting_on_type(&premise.lower)
+                    .copying(Ids::Fresh)
+                    .apply_type_in(solver, &premise.lower)
+            },
+        );
+        let next = binder_arguments(
             scope
-                .lower
-                .acting_on_type(producer)
-                .copying(Ids::Fresh)
-                .apply_type_in(solver, producer)
-        },
-    );
-    // Splice under the compute binder by name. Closing afterward gives each
-    // read its new index, including reads beneath the returned collection's binder.
-    let opened = open_at_binder_in(solver, &named_binder(binder), domain, codomain, Ids::Fresh);
-    let (_, args) = parameter_at(&opened).expect("a result parameter keeps its head when opened");
-    result = binder_arguments(
-        scope
-            .iter()
-            .zip(args)
-            .map(|((name, _), arg)| (name, &arg.term)),
-    )
-    .copying(Ids::Fresh)
-    .apply_type_in(solver, &result);
-    if !crate::ccl::ty::witness_references(&result).is_empty()
-        || !crate::ccl::subst::type_free_vars(&result)
-            .iter()
-            .all(|name| definition.contains(name) || binder.binds(name))
-    {
+                .iter()
+                .zip(args)
+                .map(|((name, _), arg)| (name, &arg.term)),
+        )
+        .copying(Ids::Fresh)
+        .apply_type_in(solver, &producer);
+        let next = TypeLet::rewrap(&lets, next);
+        if !crate::ccl::ty::witness_references(&next).is_empty()
+            || !crate::ccl::subst::type_free_vars(&next)
+                .iter()
+                .all(|name| definition.contains(name) || binder.binds(name))
+        {
+            break;
+        }
+        result = next;
+        removed_bounds.insert(position);
+        removed_parameters.insert(id);
+        removed_kinds.insert(kind.uid);
+    }
+    if removed_parameters.is_empty() {
         return;
     }
     let result = close_at_binder(solver, binder, &result, Ids::Fresh);
@@ -2340,14 +2343,20 @@ fn project_result_bound(
         unreachable!()
     };
     **codomain = result;
-    poly.subtypes.remove(position);
-    poly.params.retain(|declaration| declaration.param.id != id);
+    let mut position = 0;
+    poly.subtypes.retain(|_| {
+        let remove = removed_bounds.contains(&position);
+        position += 1;
+        !remove
+    });
+    poly.params
+        .retain(|declaration| !removed_parameters.contains(&declaration.param.id));
     poly.function_kinds
         .bindings
-        .retain(|binding| binding.parameter != id);
+        .retain(|binding| !removed_parameters.contains(&binding.parameter));
     poly.function_kinds
         .parameters
-        .retain(|parameter| parameter.uid != kind);
+        .retain(|parameter| !removed_kinds.contains(&parameter.uid));
 }
 
 fn retain_used_barrier_binders(poly: &mut PolyType) {

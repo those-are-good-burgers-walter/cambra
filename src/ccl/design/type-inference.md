@@ -1531,11 +1531,12 @@ through each strongly connected component and the transitive reduction of the co
 A premise also holds under a telescope that includes its binders in order with equal domains.
 The basis removes a comparison when retained premises give a path in its own telescope.
 Guarded premises retain their guards and are deduplicated.
-After projection, an unread compute result parameter can take a sole unconditional lower type
-at its declared indices. The lower type has to supply the result's kind, and the kind binding
-must have no other uses or witness ranges. Generalization reads the lower type at the
-codomain's arguments, keeping its scope and the constraints on its children. A caller can
-widen the resulting codomain by subtyping.
+After projection, a compute result parameter used only in the result and its sole unconditional
+lower bound can take that bound at its declared indices. The parameter's kind binding must have
+no other uses or witnesses. If the parameter has a kind constraint, the lower type must supply
+that kind. Generalization follows the same rule through a chain of parameters, applies each
+bound at the codomain's arguments, and preserves the type lets that scope those arguments.
+A caller can widen the resulting codomain by subtyping.
 A family read only in inferred expression types can use a single closed lower bound as its
 witness. Each member of its equality class must have only subtype bounds, no independent kind
 or witness constraints, and no declared type reads. The lower bound holds over the family's whole
