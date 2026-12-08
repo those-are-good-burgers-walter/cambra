@@ -615,6 +615,43 @@ impl ScopeEnv for ScopeWithBinders<'_> {
     }
 }
 
+/// The bridge that moves the active comparison also moves the binders it compares under.
+/// Only a rename transports a binder's scope. A discharged argument is a value in that scope.
+fn under_renamed_comparison<R>(
+    solver: &mut Solver,
+    cache: &mut ConstrainCache,
+    scope: &dyn ScopeEnv,
+    into: &Subst,
+    f: impl FnOnce(&mut Solver, &mut ConstrainCache, &dyn ScopeEnv) -> R,
+) -> R {
+    let renamed: Vec<_> = cache
+        .scoped_binders
+        .iter()
+        .filter_map(|name| into.renamed(name).map(|to| (name, to)))
+        .filter(|(from, to)| from != to && !cache.scoped_binders.contains(to))
+        .collect();
+    if renamed.is_empty() {
+        return f(solver, cache, scope);
+    }
+    let bindings = renamed
+        .iter()
+        .filter_map(|(from, to)| {
+            let ty = solver
+                .binder_domains
+                .get(*from)
+                .cloned()
+                .or_else(|| scope.binder_type(solver, from))?;
+            Some(((*to).clone(), ty, into.clone()))
+        })
+        .collect();
+    let moved = ScopeWithBinders {
+        outer: scope,
+        bindings,
+    };
+    let names: Vec<_> = renamed.into_iter().map(|(_, to)| to.clone()).collect();
+    cache.with_scoped_binders(names, |cache| f(solver, cache, &moved))
+}
+
 /// Constrain `lhs <: rhs`, mutating variable bounds in place.
 ///
 /// The cache argument breaks cycles; pass a fresh empty `HashSet` at
@@ -3162,7 +3199,15 @@ fn constrain_go_impl(
                 let closed = cache.with_origins((low.origin, None), |cache| {
                     let left = Subst::then_on_type(solver, &low.ty_subst, &tau_l, &low.ty);
                     let right = Subst::then_on_type(solver, sr, &tau_u, rhs);
-                    constrain_go(solver, &low.ty, rhs, &left, &right, cache, scope)
+                    under_renamed_comparison(
+                        solver,
+                        cache,
+                        scope,
+                        &tau_u,
+                        |solver, cache, scope| {
+                            constrain_go(solver, &low.ty, rhs, &left, &right, cache, scope)
+                        },
+                    )
                 });
                 not_compiled.check(closed, cache)?;
             }
@@ -3278,7 +3323,15 @@ fn constrain_go_impl(
                 let closed = cache.with_origins((None, up.origin), |cache| {
                     let left = Subst::then_on_type(solver, sl, &tau_l, lhs);
                     let right = Subst::then_on_type(solver, &up.ty_subst, &tau_u, &up.ty);
-                    constrain_go(solver, lhs, &up.ty, &left, &right, cache, scope)
+                    under_renamed_comparison(
+                        solver,
+                        cache,
+                        scope,
+                        &tau_l,
+                        |solver, cache, scope| {
+                            constrain_go(solver, lhs, &up.ty, &left, &right, cache, scope)
+                        },
+                    )
                 });
                 not_compiled.check(closed, cache)?;
             }
@@ -3287,7 +3340,7 @@ fn constrain_go_impl(
                 let low = Bound::edge(solver, sr.clone(), lhs.clone(), sl.clone())
                     .with_origin(cache.origins.0);
                 for entry in &guarded {
-                    let closed = close_guarded(solver, rv, &low, entry, cache, scope);
+                    let closed = close_guarded(solver, rv, &low, entry, true, cache, scope);
                     not_compiled.check(closed, cache)?;
                 }
             }
@@ -3674,7 +3727,7 @@ fn record_guarded_upper(
     };
     let mut not_compiled = DeferredNotCompiled::default();
     for low in lows.iter() {
-        let closed = close_guarded(solver, lv, low, &entry, cache, scope);
+        let closed = close_guarded(solver, lv, low, &entry, false, cache, scope);
         not_compiled.check(closed, cache)?;
     }
     not_compiled.finish(cache)
@@ -3693,6 +3746,7 @@ fn close_guarded(
     holder: &Rc<InferVar>,
     low: &Bound,
     entry: &GuardedBound,
+    incoming_lower: bool,
     cache: &mut ConstrainCache,
     scope: &dyn ScopeEnv,
 ) -> Result<(), ConstrainError> {
@@ -3710,30 +3764,33 @@ fn close_guarded(
     let guard = Ambient::of_guard(solver, &entry.guard, &tau_u)
         .apart_from(&lrefs_in_ambient, &Ambient::default())
         .without_held_by(&lrefs_in_ambient);
+    let into = if incoming_lower { &tau_l } else { &tau_u };
     cache.with_origins((low.origin, entry.bound.origin), |cache| {
-        if cache.refinement_blind() {
-            return constrain_go(
+        under_renamed_comparison(solver, cache, scope, into, |solver, cache, scope| {
+            if cache.refinement_blind() {
+                return constrain_go(
+                    solver,
+                    low.ty.peel_refinements(),
+                    entry.bound.ty.peel_refinements(),
+                    &low_subst,
+                    &upper_subst,
+                    cache,
+                    scope,
+                );
+            }
+            constrain_refined(
                 solver,
+                &low.ty,
                 low.ty.peel_refinements(),
-                entry.bound.ty.peel_refinements(),
+                lrefs_in_ambient,
+                &guard,
+                &entry.bound.ty,
                 &low_subst,
                 &upper_subst,
                 cache,
                 scope,
-            );
-        }
-        constrain_refined(
-            solver,
-            &low.ty,
-            low.ty.peel_refinements(),
-            lrefs_in_ambient,
-            &guard,
-            &entry.bound.ty,
-            &low_subst,
-            &upper_subst,
-            cache,
-            scope,
-        )
+            )
+        })
     })
 }
 

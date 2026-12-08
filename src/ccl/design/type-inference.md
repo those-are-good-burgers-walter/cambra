@@ -3286,6 +3286,10 @@ two views:
    `L <: 𝑉[𝑥 ↦ 𝑎]` and `𝑉[𝑥 ↦ 𝑏] <: 𝑈` say nothing about `L` and `U`, and the closure draws no
    edge (`bridge_holder_gap` answers `None`).
 
+When closure renames a binder of the active comparison, the renamed binder carries that
+comparison's scope and domain into the common instance. The same scope-exit rule applies if a
+derived edge carries that binder out of its scope.
+
 `ConstrainCache` records the side-substitution pairs seen for each `(lhs, rhs)` type pair.
 Two applications such as `g(0)` and `g(1)` must not collapse solely because the underlying variable
 pair is equal. This cache breaks repeated edge processing; its existence alone is not a general
