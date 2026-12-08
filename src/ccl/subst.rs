@@ -6071,27 +6071,6 @@ enum PiMode<'a> {
     Shift(i32),
 }
 
-/// Whether a type slot of `e` or of a node below it holds an inference variable, a held
-/// term's slots included. A held term shared by allocation is walked once.
-fn holds_infer_var(e: &TypedExpr) -> bool {
-    holds_infer_var_in(e, &mut HashSet::new())
-}
-
-fn holds_infer_var_in(e: &TypedExpr, seen: &mut HashSet<*const TypedExpr>) -> bool {
-    let mut found = false;
-    e.walk_type_slots(|t| {
-        if found || t.holds_type(&|t| matches!(t, Type::Infer(_))) {
-            found = true;
-            return;
-        }
-        t.walk_held_terms(&mut |q| {
-            found = found
-                || (seen.insert(std::ptr::from_ref::<TypedExpr>(q)) && holds_infer_var_in(q, seen));
-        });
-    });
-    found || e.any_child(|c| holds_infer_var_in(c, seen))
-}
-
 /// The shared engine under [`close_pi_binder`] and [`open_pi_binder`]: one
 /// walk over the mixed type/term structure, threading the crossed-codomain
 /// depth. Only a `Fun` codomain crossing deepens; a domain, a refinement
@@ -6339,13 +6318,7 @@ impl<'a> PiWalk<'a> {
         let done = if self.changed > before {
             // Occurrences that shared the original re-share the conversion
             // through the memo.
-            // The converted term is a second binding of every binder it introduces
-            // (`src/ccl/design/type-inference.md`, "Every binder is bound in one place"). A
-            // term holding an inference variable shares it with the original, whose bounds
-            // name the original's binders, so only a term holding none is renamed.
-            if !holds_infer_var(&pred) {
-                crate::ccl::scope::freshen_bound_names_with(&mut pred, &self.term_renames);
-            }
+            crate::ccl::scope::freshen_rewritten_binders(&mut pred, &self.term_renames);
             let done = HeldTerm::derived(pred, &r_origin);
             r.replace_held(Rc::clone(&done));
             done

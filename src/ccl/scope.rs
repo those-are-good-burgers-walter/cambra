@@ -771,7 +771,39 @@ pub(crate) fn freshen_bound_names(e: &mut TypedExpr, ids: crate::ccl::Ids) {
     freshen_bound_names_with(e, &RenameWork::new(ids));
 }
 
-pub(super) fn freshen_bound_names_with(e: &mut TypedExpr, work: &RenameWork) {
+/// Give a rewritten held term its own binders once its type slots have no shared
+/// inference variables. Those variables still read the binders of the original.
+pub(super) fn freshen_rewritten_binders(e: &mut TypedExpr, work: &RenameWork) {
+    if !holds_infer_var(e) {
+        freshen_bound_names_with(e, work);
+    }
+}
+
+/// Whether a type slot of `e` or of a node below it holds an inference variable, a held
+/// term's slots included. A held term shared by allocation is walked once.
+fn holds_infer_var(e: &TypedExpr) -> bool {
+    holds_infer_var_in(e, &mut std::collections::HashSet::new())
+}
+
+fn holds_infer_var_in(
+    e: &TypedExpr,
+    seen: &mut std::collections::HashSet<*const TypedExpr>,
+) -> bool {
+    let mut found = false;
+    e.walk_type_slots(|t| {
+        if found || t.holds_type(&|t| matches!(t, Type::Infer(_))) {
+            found = true;
+            return;
+        }
+        t.walk_held_terms(&mut |q| {
+            found = found
+                || (seen.insert(std::ptr::from_ref::<TypedExpr>(q)) && holds_infer_var_in(q, seen));
+        });
+    });
+    found || e.any_child(|c| holds_infer_var_in(c, seen))
+}
+
+fn freshen_bound_names_with(e: &mut TypedExpr, work: &RenameWork) {
     let mut fresh = Renames::new();
     collect_bound_names(e, &mut fresh);
     if fresh.is_empty() {
@@ -1171,8 +1203,8 @@ impl Renamer<'_> {
         changed
     }
 
-    /// Retarget a held term's references by `slots`, and freshen what it binds: the rebuilt
-    /// term is a copy of the held one.
+    /// Retarget a held term's references by `slots`, keeping the binders that its shared
+    /// inference variables still read.
     fn retarget_held(
         &self,
         term: &mut dyn crate::ccl::ty::TermHolder,
@@ -1197,7 +1229,7 @@ impl Renamer<'_> {
             let scoped = context.iter().cloned().collect();
             let changed = rename(term, None, scoped, &Renames::new(), self.work);
             if changed {
-                freshen_bound_names_with(term, self.work);
+                freshen_rewritten_binders(term, self.work);
             }
             changed
         });
