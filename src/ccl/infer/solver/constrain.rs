@@ -3603,10 +3603,10 @@ fn constrain_refined(
                 .filter(|_| cache.scoped_binders.contains(name))
                 .cloned()
         };
-        lrefs_in_ambient.read_scope(&read);
-        rrefs_in_ambient.read_scope(&read);
+        lrefs_in_ambient.read_scope(read);
+        rrefs_in_ambient.read_scope(read);
         shared_guard = guard.clone();
-        shared_guard.read_scope(&read);
+        shared_guard.read_scope(read);
         &shared_guard
     };
     let rrefs_in_ambient = rrefs_in_ambient.apart_from(&lrefs_in_ambient, guard);
