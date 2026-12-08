@@ -4348,6 +4348,13 @@ restricted its data. SMT can establish supported predicate equivalences, but a f
 query does not authorize an implicit filter. `a_data_domain_relates_only_to_itself` tests refined
 and unrefined directions, reflexivity, and the compute-function contrast.
 
+At a keyed contribution, the predicate reads the contributed value at that key. Constraint
+comparison uses the same `Subst::in_data_domain` conversion as compaction to supply that value.
+When predicates read through type `let`s, the comparison also reads settled structural collection
+calls in their definitions through `RefinementScope::read_collection_calls`. Only the built-in
+collection rule identifies `Iterable::elements` with its receiver. A nominal implementation keeps
+its own application.
+
 Post-inference checks use the same constraint relation. Invariance is not confined to emission,
 and the known variable-accumulation cases do not establish general constraint-order independence.
 

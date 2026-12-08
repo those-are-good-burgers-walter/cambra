@@ -6985,7 +6985,7 @@ impl RefinementScope {
 
     /// The built-in collection rule makes an elements call denote the receiver itself.
     /// All other instances keep their function application in the held term.
-    fn read_collection_calls(&mut self, q: &mut (impl crate::ccl::TermHolder + ?Sized)) {
+    pub(crate) fn read_collection_calls(&mut self, q: &mut (impl crate::ccl::TermHolder + ?Sized)) {
         fn has_collection_reads(term: &TypedExpr) -> bool {
             crate::util::ensure_sufficient_stack(|| {
                 crate::ccl::infer::solve::collection_elements_argument(term).is_some()

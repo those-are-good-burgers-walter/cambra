@@ -17,13 +17,14 @@
 use crate::ccl::capabilities::{Capabilities, Filter, LocatedCapability};
 use crate::ccl::infer::solver::Solver;
 use crate::ccl::nominal::{Variance, sides};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ccl::Duplicate;
 use crate::ccl::ccl_utils::normal_refinement_in;
 use crate::ccl::infer_var::{GuardedBound, Origin};
-use crate::ccl::subst::Subst;
+use crate::ccl::subst::{RefinementScope, Subst};
 use crate::ccl::ty::{FunBinder, FunKind, KindPin, TypeKind};
 use crate::ccl::{
     BarrierUpper, BaseType, Bound, HistoryKind, InferVar, Level, Name, Refinement, RefinementSet,
@@ -525,6 +526,15 @@ impl ConstrainCache {
         out
     }
 
+    /// A collection's domain reads a keyed contribution at its key, as compaction does.
+    fn refinement_subst<'s>(&self, subst: &'s Subst) -> Cow<'s, Subst> {
+        if self.in_data_domains {
+            subst.in_data_domain()
+        } else {
+            Cow::Borrowed(subst)
+        }
+    }
+
     /// Whether the edge being walked relates refined types by their bases: under
     /// [`Derivation::RefinementBlind`], outside the domains of two data functions.
     fn refinement_blind(&self) -> bool {
@@ -738,8 +748,8 @@ pub(crate) fn constrain_subtype_premise(
             .map_or((&context.lower, &context.upper), |(sl, sr)| (sl, sr));
         cache.with_scoped_binders(context.binders.iter().map(|(n, _)| n.clone()), |cache| {
             if let Some(guard) = &context.guard {
-                let refs = Ambient::forced(solver, sl, lhs.refinements());
-                let guard = Ambient::of_guard(solver, guard, &exits);
+                let refs = Ambient::forced(solver, sl, lhs.refinements(), cache);
+                let guard = Ambient::of_guard(solver, guard, &exits, cache);
                 constrain_refined(
                     solver,
                     lhs,
@@ -1999,10 +2009,10 @@ fn witness_range(t: &Type, gamma: &crate::ccl::ty::WitnessContext) -> Option<Typ
 
 /// `s` as it acts on `t`'s side of an edge: what can act on the variable when `t` is one, and
 /// `s` itself otherwise.
-fn acting_side<'s>(solver: &mut Solver, t: &Type, s: &'s Subst) -> std::borrow::Cow<'s, Subst> {
+fn acting_side<'s>(solver: &mut Solver, t: &Type, s: &'s Subst) -> Cow<'s, Subst> {
     match t {
         Type::Infer(v) => s.acting_on(solver, v),
-        _ => std::borrow::Cow::Borrowed(s),
+        _ => Cow::Borrowed(s),
     }
 }
 
@@ -2160,7 +2170,7 @@ fn implies_projection(solver: &mut Solver, bounds: &[Bound], asked: &Bound) -> b
 }
 
 fn projections_equal(l: &Type, r: &Type) -> bool {
-    let mut reading = crate::ccl::subst::RefinementScope::default();
+    let mut reading = RefinementScope::default();
     l == r || reading.read_atom(l.clone()) == reading.read_atom(r.clone())
 }
 
@@ -2339,7 +2349,7 @@ fn constrain_go_impl(
         (Type::FamilyApp(a), Type::FamilyApp(b)) if a.param == b.param => {
             let l = sl.apply_type_in(solver, lhs);
             let r = sr.apply_type_in(solver, rhs);
-            let mut reading = crate::ccl::subst::RefinementScope::default();
+            let mut reading = RefinementScope::default();
             if l == r || reading.read_atom(l) == reading.read_atom(r) {
                 Ok(())
             } else {
@@ -3562,7 +3572,7 @@ fn constrain_go_impl(
             // frame before comparing (`sl(S₁)` vs `sr(S₂)`), each in its normal form
             // ([`normal_refinement_in`]), which is what refinement equality compares and what
             // the SMT encoder can read, under the type `let`s the morphism holds ([`Ambient`]).
-            let lrefs_in_ambient = Ambient::forced(solver, sl, lhs.refinements());
+            let lrefs_in_ambient = Ambient::forced(solver, sl, lhs.refinements(), cache);
             constrain_refined(
                 solver,
                 lhs,
@@ -3613,10 +3623,9 @@ fn constrain_refined(
     // all here — an untransported lhs predicate mentions the `let` binder a
     // discharge edge on `sl` replaces with the bound term.
     let mut lrefs_in_ambient = lrefs_in_ambient;
-    let mut rrefs_in_ambient = Ambient::forced(solver, sr, rrefs);
-    let mut shared_guard;
-    let guard = if cache.scoped_binders.is_empty() || solver.lexical_definitions.is_empty() {
-        guard
+    let mut rrefs_in_ambient = Ambient::forced(solver, sr, rrefs, cache);
+    let mut guard = if cache.scoped_binders.is_empty() || solver.lexical_definitions.is_empty() {
+        Cow::Borrowed(guard)
     } else {
         // Closing a bound can bring more binders into the comparison than its
         // original premise names. Read a definition only where its binder stands
@@ -3630,10 +3639,21 @@ fn constrain_refined(
         };
         lrefs_in_ambient.read_scope(read);
         rrefs_in_ambient.read_scope(read);
-        shared_guard = guard.clone();
+        let mut shared_guard = guard.clone();
         shared_guard.read_scope(read);
-        &shared_guard
+        Cow::Owned(shared_guard)
     };
+    if cache.in_data_domains {
+        // A structural elements call reads the same collection as its receiver. Read its
+        // settled answer before comparing the detached definitions of the key predicates.
+        let mut reading = RefinementScope::default();
+        lrefs_in_ambient.read_collection_definitions(&mut reading);
+        rrefs_in_ambient.read_collection_definitions(&mut reading);
+        if !guard.lets.is_empty() {
+            guard.to_mut().read_collection_definitions(&mut reading);
+        }
+    }
+    let guard = guard.as_ref();
     let rrefs_in_ambient = rrefs_in_ambient.apart_from(&lrefs_in_ambient, guard);
     // The refinements rhs requires that no transported lhs layer matches (by `Refinement`'s
     // structural `PartialEq`, each side's read of a type `let`'s binder compared as the
@@ -3807,8 +3827,8 @@ fn close_guarded(
     };
     let low_subst = Subst::then_on_type(solver, &low.ty_subst, &tau_l, &low.ty);
     let upper_subst = Subst::then_on_type(solver, &entry.bound.ty_subst, &tau_u, &entry.bound.ty);
-    let lrefs_in_ambient = Ambient::forced(solver, &low_subst, low.ty.refinements());
-    let guard = Ambient::of_guard(solver, &entry.guard, &tau_u)
+    let lrefs_in_ambient = Ambient::forced(solver, &low_subst, low.ty.refinements(), cache);
+    let guard = Ambient::of_guard(solver, &entry.guard, &tau_u, cache)
         .apart_from(&lrefs_in_ambient, &Ambient::default())
         .without_held_by(&lrefs_in_ambient);
     let into = if incoming_lower { &tau_l } else { &tau_u };
@@ -3855,7 +3875,13 @@ pub(super) struct Ambient {
 
 impl Ambient {
     /// `refinements` forced through `s`.
-    fn forced(solver: &mut Solver, s: &Subst, refinements: &[Refinement]) -> Ambient {
+    fn forced(
+        solver: &mut Solver,
+        s: &Subst,
+        refinements: &[Refinement],
+        cache: &ConstrainCache,
+    ) -> Ambient {
+        let s = cache.refinement_subst(s);
         let bare = s.without_lets();
         let refinements: Vec<Refinement> = refinements
             .iter()
@@ -3901,8 +3927,15 @@ impl Ambient {
         self.lets.extend(definitions);
     }
 
+    fn read_collection_definitions(&mut self, reading: &mut RefinementScope) {
+        for (_, definition) in &mut self.lets {
+            reading.read_collection_calls(definition);
+        }
+    }
+
     /// The refinements a guarded bound's guard states ([`Self::as_guard`]), moved through `s`.
-    fn of_guard(solver: &mut Solver, guard: &Type, s: &Subst) -> Ambient {
+    fn of_guard(solver: &mut Solver, guard: &Type, s: &Subst, cache: &ConstrainCache) -> Ambient {
+        let s = cache.refinement_subst(s);
         let moved = if s.is_id() {
             guard.clone()
         } else {
@@ -6051,6 +6084,45 @@ mod tests {
         let rhs = mk();
         let mut cache = ConstrainCache::new();
         assert!(constrain_subtype(solver, &lhs, &rhs, &mut cache).is_ok());
+    }
+
+    #[test]
+    fn data_domains_compare_contributed_values_at_their_keys() {
+        let solver = &mut Solver::new();
+        let (a, b) = (Name::fresh("a"), Name::fresh("b"));
+        let range = Type::UIntRange(3);
+        let collection = |name: &Name| {
+            let domain = Type::refined_one(
+                range.clone(),
+                Refinement::born(crate::ccl::ty::HeldTerm::new(TypedExpr::binop(
+                    TypedExpr::var(Name::elem()).with_ty(range.clone()),
+                    BinOpKind::Compare(CompareKind::Equals),
+                    TypedExpr::var(name.clone()).with_ty(range.clone()),
+                ))),
+            );
+            Type::data_fun(domain, prim(BaseType::Int))
+        };
+        let at = |name: &Name, k| {
+            Subst::join_at_key(name, TypedExpr::lit(Lit::Int(k)).with_ty(range.clone()))
+        };
+        let (left, right) = (collection(&a), collection(&b));
+        let check = |solver: &mut Solver, key| {
+            constrain_go(
+                solver,
+                &left,
+                &right,
+                &at(&a, 1),
+                &at(&b, key),
+                &mut ConstrainCache::new(),
+                &SkipSmtScope,
+            )
+        };
+
+        assert!(check(solver, 1).is_ok());
+        assert!(matches!(
+            check(solver, 2),
+            Err(ConstrainError::DataDomainMismatch { .. })
+        ));
     }
 
     #[test]
