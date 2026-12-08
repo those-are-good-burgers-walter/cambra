@@ -5343,6 +5343,10 @@ by `map_domain`. A tuple of more components is the tuple of all but the last, as
 and the last read at that prefix's projections; the pairs this enumerates splice back into one
 tuple through `[0] ▷ flatten_domain`.
 
+A closed sum with dependent arm keys enumerates each arm under its own type. A `Copair`
+tags the resulting keys, with `Unit` as its shared value type. `map_domain` yields the tagged
+keys as values for the iteration.
+
 A site over a plain pair whose element is read out of a collection the enclosing value carries,
 `(.1, .0 ≫ 𝑝) ▷ zip ≫ apply` for projections `𝑝`, takes that collection's keys per row as well: `𝐹`
 is `𝑝 ≫ map_domain`, the identity's where `𝑝` is empty (`row_collection`). The collection's domain

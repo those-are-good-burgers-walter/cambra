@@ -16,7 +16,7 @@ use super::predicates::{
     PredicateContext, compile_refinement_predicates, fn_of_bare_predicate, refinements_under_lets,
 };
 use super::*;
-use crate::ccl::Duplicate;
+use crate::ccl::{Duplicate, FieldKey, ty::Openness};
 
 /// Walks `expr` and materializes every iteration site, choosing the best
 /// available implementation strategy at each one.
@@ -974,7 +974,8 @@ fn domain_keys(
 /// keys in turn: the first component's keys, each later one's broadcast as a `const` family
 /// over them, and `uncurry` back to the one level of tuple keys the domain states. A component
 /// reads no other (a dependence is a `Type::DepTuple`), so the `const` family is exact. Any
-/// other product keeps its one extent.
+/// other product keeps its one extent. A tagged domain with such an arm enumerates each arm
+/// separately and tags the resulting keys through a `Copair`.
 ///
 /// `uncompiled` is `base` before its predicates were compiled, as in [`domain_keys`].
 fn base_keys(
@@ -989,6 +990,46 @@ fn base_keys(
     let with_lets = |part: Type| crate::ccl::ty::TypeLet::innermost_each(&uncompiled_lets, part);
     match base {
         Type::CollectionProjection(p) => keys_of(&p.term, ctx),
+        Type::Variant(arms, Openness::Closed)
+            if arms.len() >= 2
+                && arms.iter().any(|(_, ty)| extent_overstates_keys(ty))
+                && (arms.iter().any(|(tag, _)| matches!(tag, FieldKey::Name(_)))
+                    || arms
+                        .iter()
+                        .enumerate()
+                        .all(|(i, (tag, _))| *tag == FieldKey::Index(i))) =>
+        {
+            let Type::Variant(uncompiled_arms, _) = uncompiled else {
+                return Err(format!(
+                    "compiling a domain's predicates keeps its structure, but the variant \
+                     {base} compiled from {uncompiled} [{site}]"
+                ));
+            };
+            // Copair needs a value extent common to all its arms. Unit supplies that extent
+            // while map_domain recovers the dependent keys from the tagged result.
+            let unit = Type::Base(BaseType::Unit);
+            let operands = arms
+                .iter()
+                .zip(uncompiled_arms)
+                .map(|((_, arm), (_, uncompiled_arm))| {
+                    let keys =
+                        domain_keys(arm, &with_lets(uncompiled_arm.clone()), ctx, memo, site)?;
+                    let unit_values = apply_primitive(
+                        Expr::lit(Lit::Unit).with_ty(unit.clone()),
+                        Builtin::Const,
+                        Type::fun(arm.clone(), unit.clone()),
+                    );
+                    Ok(typed_compose(vec![keys, unit_values]))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let tagged = Expr::new(TypedExprNode::Copair(operands))
+                .with_ty(Type::data_fun(base.clone(), unit));
+            Ok(apply_primitive(
+                tagged,
+                Builtin::MapDomain,
+                Type::data_fun(base.clone(), base.clone()),
+            ))
+        }
         Type::Tuple(components) if components.iter().any(extent_overstates_keys) => {
             let Type::Tuple(uncompiled) = uncompiled else {
                 return Err(format!(
@@ -1180,6 +1221,7 @@ pub(super) fn extent_overstates_keys(ty: &Type) -> bool {
     match ty {
         Type::Refinement(..) | Type::CollectionProjection(_) | Type::DepTuple(_) => true,
         Type::Tuple(cs) => cs.iter().any(extent_overstates_keys),
+        Type::Variant(arms, _) => arms.iter().any(|(_, ty)| extent_overstates_keys(ty)),
         // A type `let` decorates the position it holds.
         Type::Let(l) => extent_overstates_keys(&l.body),
         _ => false,
