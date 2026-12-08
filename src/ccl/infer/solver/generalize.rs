@@ -661,6 +661,21 @@ impl Inventory {
             if let Held::Infer(variable) = held {
                 inventory.walk_index_types(solver, cutoff, definition, variable, &mut domains);
             }
+            if let Held::FunKind(kind) = held
+                && !kind.is_quantified()
+                && kind.level(solver) > cutoff
+            {
+                let names = kind_bounds(solver, kind, carries_witness_ranges(solver, kind))
+                    .flat_map(|(_, other, frame)| kind_frame_names(kind, &other, &frame));
+                for name in names {
+                    if !definition.contains(&name)
+                        && domains.insert(name.clone())
+                        && let Some(domain) = solver.binder_domains.get(&name)
+                    {
+                        domain.walk_held(inventory);
+                    }
+                }
+            }
             true
         })
     }
@@ -949,6 +964,20 @@ fn scheme_indices<'v>(
 
 fn carries_witness_ranges(solver: &Solver, kind: &FunKindVar) -> bool {
     !matches!(kind.resolved_in(solver), KindPin::Plain | KindPin::Compute)
+}
+
+/// The term binders used when a kind's frame carries a range between two scopes.
+fn kind_frame_names(
+    kind: &FunKindVar,
+    other: &crate::ccl::ty::FunKind,
+    frame: &Subst,
+) -> BTreeSet<Name> {
+    let mut names = frame.mentioned_names();
+    names.retain(|name| {
+        kind.telescope.contains(name)
+            || matches!(other, crate::ccl::ty::FunKind::Var(kind) if kind.telescope.contains(name))
+    });
+    names
 }
 
 /// The same edges supply the scheme's dependencies and its kind premises.
@@ -2034,6 +2063,7 @@ pub(super) fn generalize(
     }
     let mut kinds = inventory.kinds;
     let mut range_free_kinds = HashSet::new();
+    let mut kind_binders = BTreeSet::new();
     #[expect(
         clippy::mutable_key_type,
         reason = "premise identity does not read solver state"
@@ -2051,6 +2081,7 @@ pub(super) fn generalize(
         }
         let edges: Vec<_> = kind_bounds(project.solver, &k, carries_ranges).collect();
         for (lower, mut other, mut frame) in edges {
+            kind_binders.extend(kind_frame_names(&k, &other, &frame));
             other.rewrite_held(&mut project);
             frame.rewrite_held_payloads(&mut project);
             let bound = FunctionKindBound {
@@ -2128,6 +2159,16 @@ pub(super) fn generalize(
         r.binders.extend(project.scope_names(names));
         poly.requires.push(Rc::new(r));
     }
+    let existing: HashSet<_> = poly
+        .function_kinds
+        .term_binders
+        .iter()
+        .map(|(name, _)| name)
+        .collect();
+    kind_binders.retain(|name| !existing.contains(name));
+    poly.function_kinds
+        .term_binders
+        .extend(project.scope_names(kind_binders));
     let generated = project.parameters.iter().map(|p| p.param.id).collect();
     poly.result_barriers.append(&mut project.result_barriers);
     poly.params.append(&mut project.parameters);

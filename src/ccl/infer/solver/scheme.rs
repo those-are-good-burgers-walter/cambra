@@ -706,8 +706,20 @@ impl SchemeUse {
         &mut self,
         solver: &mut Solver,
     ) -> FunctionKindScheme {
+        // Proof identities are already attached and the body has declared its own binders.
+        // Supply the remaining domains before any kind relation uses their names.
+        for (name, domain) in &self.poly.function_kinds.term_binders {
+            let name = self.cache.label_name(name);
+            if !solver.binder_domains.contains_key(&name) {
+                let mut domain =
+                    freshen_above(solver, self.cutoff, domain, self.at, &mut self.cache);
+                self.read_type(solver, &mut domain);
+                solver.binder_domains.entry(name).or_insert(domain);
+            }
+        }
         FunctionKindScheme {
             parameters: Vec::new(),
+            term_binders: Vec::new(),
             bindings: Vec::new(),
             subtype_bounds: Vec::new(),
             bounds: self
@@ -1045,6 +1057,12 @@ struct BinderInventory<'a> {
 
 impl BinderInventory<'_> {
     fn premise_binders(&mut self, poly: &PolyType) {
+        self.names.extend(
+            poly.function_kinds
+                .term_binders
+                .iter()
+                .map(|(name, _)| name.clone()),
+        );
         for context in poly.subtypes.iter().filter_map(|r| r.context.as_ref()) {
             self.names
                 .extend(context.binders.iter().map(|(name, _)| name.clone()));

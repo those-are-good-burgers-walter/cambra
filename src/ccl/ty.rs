@@ -2649,6 +2649,8 @@ pub struct PolyType {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FunctionKindScheme {
     pub parameters: Vec<Rc<FunKindVar>>,
+    /// The types of local value binders read by the kinds' substitution frames.
+    pub(crate) term_binders: Vec<(crate::ccl::Name, Type)>,
     pub bindings: Vec<TypeParameterBinding>,
     pub bounds: Vec<FunctionKindBound>,
     pub(crate) subtype_bounds: Vec<KindBoundFromSubtype>,
@@ -2840,6 +2842,14 @@ impl FunctionKindScheme {
             .iter()
             .map(|k| k.uid)
             .cmp(other.parameters.iter().map(|k| k.uid))
+            .then_with(|| self.term_binders.len().cmp(&other.term_binders.len()))
+            .then_with(|| {
+                first_unequal(
+                    self.term_binders.iter().zip(&other.term_binders).map(
+                        |((an, at), (bn, bt))| an.cmp(bn).then_with(|| cmp_type_for_term(at, bt)),
+                    ),
+                )
+            })
             .then_with(|| self.bindings.len().cmp(&other.bindings.len()))
             .then_with(|| {
                 first_unequal(self.bindings.iter().zip(&other.bindings).map(|(a, b)| {
@@ -2874,6 +2884,7 @@ impl FunctionKindScheme {
     pub(crate) fn emit(self, solver: &mut Solver) {
         assert!(
             self.parameters.is_empty()
+                && self.term_binders.is_empty()
                 && self.bindings.is_empty()
                 && self.subtype_bounds.is_empty()
         );
@@ -2886,11 +2897,19 @@ impl FunctionKindScheme {
 
     pub fn is_empty(&self) -> bool {
         self.parameters.is_empty()
+            && self.term_binders.is_empty()
             && self.bindings.is_empty()
             && self.bounds.is_empty()
             && self.subtype_bounds.is_empty()
     }
     pub fn types(&self) -> impl Iterator<Item = &Type> {
+        self.term_binders
+            .iter()
+            .map(|(_, ty)| ty)
+            .chain(self.bound_types())
+    }
+
+    pub(crate) fn bound_types(&self) -> impl Iterator<Item = &Type> {
         self.bounds.iter().flat_map(|b| {
             b.other
                 .witnesses()
@@ -2900,13 +2919,16 @@ impl FunctionKindScheme {
         })
     }
     pub fn types_mut(&mut self) -> impl Iterator<Item = &mut Type> {
-        self.bounds.iter_mut().flat_map(|b| {
-            b.other
-                .witnesses_mut()
-                .iter_mut()
-                .flat_map(Witness::types_mut)
-                .chain(b.frame.witness_types_mut())
-        })
+        self.term_binders
+            .iter_mut()
+            .map(|(_, ty)| ty)
+            .chain(self.bounds.iter_mut().flat_map(|b| {
+                b.other
+                    .witnesses_mut()
+                    .iter_mut()
+                    .flat_map(Witness::types_mut)
+                    .chain(b.frame.witness_types_mut())
+            }))
     }
     fn map_types_in_place(&mut self, mut f: impl FnMut(&Type) -> Type) {
         for ty in self.types_mut() {
@@ -4049,6 +4071,7 @@ impl PolyType {
         let kinds = &self.function_kinds;
         let mut mapped = FunctionKindScheme {
             parameters: kinds.parameters.clone(),
+            term_binders: kinds.term_binders.clone(),
             bindings: kinds.bindings.clone(),
             bounds: self.kind_bounds().map(Cow::into_owned).collect(),
             subtype_bounds: Vec::new(),

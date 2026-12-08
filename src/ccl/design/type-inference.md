@@ -1628,8 +1628,11 @@ Generalization visits the substitutions that its kind premises retain. Edges for
 retain the correspondence between their contexts. Construction premises state the sources of a
 collection, in generator order.
 An instance allocates every declared kind and its binders, then records the relations with
-the caller's solver. A kind edge delivers range bounds to its shallower endpoint in that
-endpoint's scope. Lowering updates the levels of all reachable kinds before delivering
+the caller's solver. A kind's frames can read local value binders that occur nowhere in the
+ordinary subtype premises. The kind scheme declares each of their types once. Instantiation
+gives them the same copied names as the frames before recording the relations. A kind edge
+delivers range bounds to its shallower endpoint in that endpoint's scope. Lowering updates
+the levels of all reachable kinds before delivering
 range bounds on newly crossing edges. An identity edge within the same scope delivers
 directly when the receiver has no edge to the source's proxy on that side. Each edge resumes
 after its previously delivered bounds. A declaration with no initial bounds can therefore

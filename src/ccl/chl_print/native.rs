@@ -145,14 +145,22 @@ impl Printer<'_, '_> {
             }
         }
         let kinds = &poly.function_kinds;
+        let term_types: HashMap<_, _> = kinds
+            .term_binders
+            .iter()
+            .map(|(name, ty)| (name, self.ty(ty)))
+            .collect();
         for k in &kinds.parameters {
             let name = self.native.kind(k);
             let pin = k.quantified_pin();
             let binders = k.named_binder_ids(&crate::ccl::infer::solver::Closed::default());
             let witnesses = comma(binders.into_iter().map(|w| self.native.witness(w)));
+            let scope = comma(k.telescope.iter().map(|name| match term_types.get(name) {
+                Some(ty) => format!("{name}: {ty}"),
+                None => name.to_string(),
+            }));
             declarations.push(format!(
-                "{name}: FunctionKind({pin:?}) at [{}] witnesses [{witnesses}]",
-                self.native_scope(&k.telescope)
+                "{name}: FunctionKind({pin:?}) at [{scope}] witnesses [{witnesses}]"
             ));
             if let Some(owner) = k.binders_of() {
                 premises.push(format!(

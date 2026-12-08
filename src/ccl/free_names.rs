@@ -398,9 +398,11 @@ impl<'m> Walk<'m> {
             | Type::Infer(_) => {}
             Type::Poly(poly) => {
                 poly.parameter_types()
-                    .chain(poly.function_kinds.types())
                     .chain(poly.capability_scheme.catch_types())
                     .for_each(|t| self.ty(t));
+                self.under_telescope(&poly.function_kinds.term_binders, |walk| {
+                    poly.function_kinds.bound_types().for_each(|ty| walk.ty(ty));
+                });
                 for r in &poly.requires {
                     self.under_telescope(&r.binders, |walk| {
                         for ty in r.args.iter().chain(r.assoc.iter().map(|(_, ty)| ty)) {
