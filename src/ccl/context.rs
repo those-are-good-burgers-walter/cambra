@@ -4081,6 +4081,37 @@ mod tests {
     }
 
     #[test]
+    fn a_boxed_result_contract_prints_its_substitutions() {
+        let (program, checked, mut contracts) = infer_module_contracts(indoc::indoc! {r#"
+            c: Bool = True
+            pub def f(n) => _ |=> Int:
+                def g(m) => _ |=> Int:
+                    def k(p) => _ |=> Int:
+                        box([x for x in [1, 2, 3] if x > p]) if c else box([1, 2, 3])
+                    k(m)
+                g(n)
+        "#});
+        assert!(
+            checked.errors.is_empty(),
+            "{}",
+            render_errors(&checked.errors, program.sources())
+        );
+        let written = contracts
+            .remove("f")
+            .expect("an exported contract")
+            .written(&[]);
+        assert!(
+            written.contains(" under (["),
+            "expected explicit substitutions"
+        );
+        assert!(
+            written.len() < 512 * 1024,
+            "contract uses {} bytes",
+            written.len()
+        );
+    }
+
+    #[test]
     fn a_callback_result_uses_only_the_callbacks_argument_as_an_index() {
         let poly = infer_definition_scheme(
             indoc::indoc! {"

@@ -1513,6 +1513,11 @@ impl Subst {
         self.binders.keys()
     }
 
+    /// The simultaneous term and witness maps, followed by the ordered eliminations.
+    pub(crate) fn parts(&self) -> (&BTreeMap<Binder, Mapping>, &WitnessMap, &[Elim]) {
+        (&self.binders, &self.witnesses, &self.elims)
+    }
+
     /// Whether `v[self]` is an instance of `v` rather than `v` respelled: an entry other than a
     /// rename acts on `v` ([`Self::acting_on`]). That is a discharge or join of a binder in `v`'s
     /// telescope, a discharge of a witness `v` may name, or an elimination of the sum `v` may

@@ -5,6 +5,7 @@ use crate::ccl::capabilities::{
     Capabilities, Capability, CapabilityPremise, CapabilitySet, CapabilityVar, CapabilityVarId,
     Effect, Filter, Repr, Requirement,
 };
+use crate::ccl::subst::{Elim, JoinSite, Mapping, Subst, WitnessMapping};
 use crate::ccl::ty::{
     FunKind, FunKindVar, FunKindVarId, PolyType, TraitRequirement, TypeKind, TypeParam,
     TypeParamId, WitnessId,
@@ -199,7 +200,7 @@ impl Printer<'_, '_> {
             let frame = if b.frame.is_id() {
                 String::new()
             } else {
-                format!(" under {:?}", b.frame)
+                format!(" under {}", self.native_substitution(&b.frame))
             };
             premises.push(format!("{lower} <:kind {upper}{frame}"));
         }
@@ -229,8 +230,9 @@ impl Printer<'_, '_> {
                 }
                 if !context.lower.is_id() || !context.upper.is_id() {
                     premise.push_str(&format!(
-                        " under ({:?}, {:?})",
-                        context.lower, context.upper
+                        " under ({}, {})",
+                        self.native_substitution(&context.lower),
+                        self.native_substitution(&context.upper)
                     ));
                 }
                 if let Some(guard) = &context.guard {
@@ -280,6 +282,75 @@ impl Printer<'_, '_> {
 
     fn native_scope(&self, scope: &crate::ccl::infer_var::Telescope) -> String {
         comma(scope.iter().map(ToString::to_string))
+    }
+
+    fn native_substitution(&mut self, subst: &Subst) -> String {
+        let (binders, witnesses, eliminations) = subst.parts();
+        let mut entries = Vec::new();
+        for (name, mapping) in binders {
+            entries.push(match mapping {
+                Mapping::Rename(to) => format!("rename {name} to {to}"),
+                Mapping::Discharge(term) => {
+                    format!("substitute {name} = {}", self.native_argument(term))
+                }
+                Mapping::Let(term) => format!("let {name} = {}", self.native_argument(term)),
+                Mapping::Join(term, site) => {
+                    let site = match site {
+                        JoinSite::Contribution => "contribution",
+                        JoinSite::Arm => "arm",
+                    };
+                    let key = term
+                        .as_ref()
+                        .map(|term| format!(" at {}", self.native_argument(term)))
+                        .unwrap_or_default();
+                    format!("join {name} from {site}{key}")
+                }
+            });
+        }
+        for (&witness, mapping) in witnesses {
+            entries.push(self.native_witness_mapping(witness, mapping));
+        }
+        for operation in eliminations {
+            entries.push(match operation {
+                Elim::Top(term) => format!("project witnesses of {}", self.native_argument(term)),
+                Elim::Kind(k, term) => format!(
+                    "project {} witnesses of {}",
+                    self.native.kind(k),
+                    self.native_argument(term)
+                ),
+                Elim::ReadBack(k, term) => format!(
+                    "read {} witnesses of {} as binders",
+                    self.native.kind(k),
+                    self.native_argument(term)
+                ),
+                Elim::Onto(k) => format!("use binders({})", self.native.kind(k)),
+                Elim::Map(mappings) => format!(
+                    "then [{}]",
+                    comma(
+                        mappings
+                            .iter()
+                            .map(|(&w, m)| self.native_witness_mapping(w, m))
+                    )
+                ),
+            });
+        }
+        format!("[{}]", entries.join(", "))
+    }
+
+    fn native_witness_mapping(&mut self, witness: WitnessId, mapping: &WitnessMapping) -> String {
+        let name = self.native.witness(witness);
+        match mapping {
+            WitnessMapping::Rename(to) => format!("rename {name} to {}", self.native.witness(*to)),
+            WitnessMapping::Discharge(ty) => format!("substitute {name} = {}", self.ty(ty)),
+        }
+    }
+
+    fn native_argument(&mut self, term: &crate::ccl::Expr) -> String {
+        format!(
+            "({}: {})",
+            self.expr(term, super::Prec::And, &Vec::new()),
+            self.ty(&term.ty)
+        )
     }
 
     pub(super) fn native_type_kind(&mut self, k: &TypeKind) -> String {
