@@ -1333,7 +1333,7 @@ fn a_returned_comprehension_keeps_each_plain_input_key() {
     let source = indoc! {r#"
         def copy(T <: _ |=> Int, xs: T):
             [x for x in xs]
-        named = copy(map(["left" -> 4, "right" -> 5]))
+        named = copy(map(["left": 4, "right": 5]))
         numbered = copy([7, 8, 9])
     "#};
     check_scalar(
