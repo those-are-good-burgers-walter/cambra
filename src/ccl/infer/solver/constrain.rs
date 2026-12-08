@@ -600,12 +600,12 @@ impl ScopeWithBinders<'_> {
 
 impl ScopeEnv for ScopeWithBinders<'_> {
     fn binder_type(&self, solver: &mut Solver, name: &Name) -> Option<Type> {
-        self.bindings
-            .iter()
-            .rev()
-            .find(|(n, _, _)| n == name)
-            .map(|(_, t, into)| into.apply_type_in(solver, t))
-            .or_else(|| self.outer.binder_type(solver, name))
+        if let Some((_, ty, into)) = self.bindings.iter().rev().find(|(n, _, _)| n == name) {
+            let ty = into.apply_type_in(solver, ty);
+            crate::ccl::infer::solve::value_type(solver, &ty)
+        } else {
+            self.outer.binder_type(solver, name)
+        }
     }
     fn facts(&self) -> Vec<crate::ccl::TypedExpr> {
         self.outer.facts()
@@ -4871,6 +4871,24 @@ mod tests {
     use crate::ccl::{
         BaseType, BinOpKind, CompareKind, Lit, Name, Refinement, Type, TypedExpr, TypedExprNode,
     };
+
+    #[test]
+    fn premise_scope_assumes_only_a_binders_positive_type() {
+        let solver = &mut Solver::new();
+        let name = Name::fresh("x");
+        let variable = Type::Infer(InferVar::fresh(solver, 0));
+        let range = Type::UIntRange(3);
+        let mut cache = ConstrainCache::new();
+        constrain_subtype(solver, &variable, &range, &mut cache).unwrap();
+        let scope = ScopeWithBinders {
+            outer: &super::super::smt::NoScope,
+            bindings: vec![(name.clone(), variable.clone(), Subst::id())],
+        };
+        assert_eq!(scope.binder_type(solver, &name), None);
+
+        constrain_subtype(solver, &range, &variable, &mut cache).unwrap();
+        assert_eq!(scope.binder_type(solver, &name), Some(range));
+    }
 
     #[test]
     fn codomain_bounds_read_the_binders_of_the_instance() {
