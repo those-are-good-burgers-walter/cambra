@@ -418,7 +418,7 @@ fn a_pure_callback_does_not_order_a_comprehension() {
         indoc! {r#"
             def total(f: (Int => Int), xs: _ |=> Int) => Int:
                 sum([f(x) for x in xs])
-            m = map([(a=1) -> 1, (a=2) -> 2, (a=3) -> 3])
+            m = map([(a=1): 1, (a=2): 2, (a=3): 3])
             total(\x -> x, m)
         "#},
         Value::Int(6),
@@ -648,7 +648,7 @@ fn raise_clauses(#[case] code: &str, #[case] expected: i64) {
     indoc! {"
         def total(f: (Int => Int causes _), xs: _ |=> Int) => Int:
             sum([f(x) for x in xs])
-        m = map([(a=1) -> 1, (a=2) -> 2, (a=3) -> 3])
+        m = map([(a=1): 1, (a=2): 2, (a=3): 3])
         def toss(x: Int) => Int:
             raise x
         try:
