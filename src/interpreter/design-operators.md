@@ -979,30 +979,31 @@ of a record field, has not arrived. The selector states only the rows it holds: 
 arrives is the input's statement of its keys, so over an outer live source the selected collection
 stays open until that source's rows are complete.
 
-A level's statement need not name every complete path it holds. A held path is also complete where
-its value is complete (`Tile::rows_complete`), whether or not any statement names it. A scalar is
-complete once held, an accumulator once terminal, and a store once its domain is closed. A record
-row is complete once every field has arrived and is complete, including fields that completed in
-separate deliveries. A collection value is complete once its level states every key beneath the
-path, apart from held keys whose values are complete. A statement at a deeper level does not
-complete it, because the collection can still gain a key whose group is empty, unless its keys
-follow the level beneath
-([Keys that follow the level beneath](#keys-that-follow-the-level-beneath)). The release guard
-cannot tell these apart, since it names a value whole once everything beneath it is releasable
-([Guard normalization](#guard-normalization)). `Tile::complete_paths_at` reads both sources at a
-level: the paths `completion_at` states, and the held paths whose values are complete.
-`Tile::complete_keys` is its answer at the outermost level, and `Tile::complete_key_set` answers
-the same question there one key at a time. An operator deciding whether a held path is complete
-reads one of them rather than the statement alone, as `MapResult` does to settle an argument and
-`VariantWrap` does before it wraps a payload in cell layout.
+A held path is complete where its value is complete (`Tile::rows_complete`). A scalar is complete
+once held, an accumulator once terminal, and a store once its domain is closed. A record row is
+complete once every field has arrived and is complete, including fields that completed in separate
+deliveries. A collection value is complete once its level states every key beneath the path, apart
+from held keys whose values are complete. A statement at a deeper level does not complete it,
+because the collection can still gain a key whose group is empty, unless its keys follow the level
+beneath ([Keys that follow the level beneath](#keys-that-follow-the-level-beneath)). The release
+guard cannot tell these apart, since it names a value whole once everything beneath it is
+releasable ([Guard normalization](#guard-normalization)).
 
-`Tile::merge` writes such paths into the merged statements. A merge unites the two sides'
-statements level by level, so it never states a row whose parts each stated only themselves. After
-the union, it adds the held paths at and beneath each outermost key the merged part states or, where
-the values have absent fields or record state, holds, where `Tile::held_values_complete_at` finds
-them complete. A reader of `completion_at` then reads the row complete once its parts settle,
-whichever part arrives last, and the statement survives a release of the parts. A `Memo`'s appends
-that insert items without merging take the same step (`Tile::append`).
+An answer states every held path whose value holds a level and is complete. `TileProducer::get`
+writes these paths into the answer's statements (`Tile::state_held_complete`), so at a level whose
+values hold a level, `completion_at` answers every complete path the answer holds. The statement
+survives a release of the values it was read from, which a completeness read off held values does
+not. At a level whose values hold no level, a held key's value is complete by its own shape, and no
+statement need name it. `Tile::complete_paths_at` answers at any level: the paths `completion_at`
+states, and the held paths whose values are complete. `Tile::complete_keys` is its answer at the
+outermost level, and `Tile::complete_key_set` answers the same question there one key at a time.
+
+`Tile::merge` writes the same paths into a merged tile that stays inside an operator, as a cache
+does. A merge unites the two sides' statements level by level, so it never states a row whose parts
+each stated only themselves. After the union, it adds the held paths at and beneath each outermost
+key the merged part states or, where the values have absent fields or record state, holds, where
+`Tile::held_values_complete_at` finds them complete. A `Memo`'s appends that insert items without
+merging take the same step (`Tile::append`).
 
 ## The notification contract
 

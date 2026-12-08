@@ -2146,6 +2146,10 @@ impl DroppedRows {
 ///
 /// Created by [`TileOperator::subscribe`], a producer services `get` queries
 /// and accepts `release` notifications from its consumer.
+/// Prototype switch for benchmarking: `CAMBRA_NO_HELD_LIFT` skips `Tile::state_held_complete`.
+static NO_HELD_LIFT: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("CAMBRA_NO_HELD_LIFT").is_some());
+
 pub trait TileProducer: Send + Sync {
     /// The entry before `input`, where an enclosing breaker's planner can receive that input's
     /// pushes in its own keys. Unplaced inputs remain read by pull.
@@ -2309,6 +2313,11 @@ pub trait TileProducer: Send + Sync {
                 .load(std::sync::atomic::Ordering::SeqCst)
         });
         let mut result = read(projection_guard);
+        // The completeness contract: an answer states every held path whose value is complete
+        // (`Tile::state_held_complete`).
+        if !*NO_HELD_LIFT {
+            result.state_held_complete();
+        }
         // A forwarded release is already reflected in the input tile. Only local
         // releases can require removing fields from a newly assembled record here.
         if let Some(record) = self.base().local_release.get() {

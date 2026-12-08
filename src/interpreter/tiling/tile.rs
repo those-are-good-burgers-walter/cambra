@@ -748,6 +748,63 @@ impl Tile {
         }
     }
 
+    /// State every held path whose value is complete, at every collection level whose values
+    /// hold a level, outermost first.
+    ///
+    /// This is the producer side of the completeness contract: a tile leaving a producer states
+    /// each held key whose value [`Self::rows_complete`] finds complete, so a consumer that reads
+    /// statements alone ([`Self::completion_at`]) sees the same keys as
+    /// [`Self::complete_paths_at`] at those levels, and the statement outlives a release of the
+    /// values it was read from (`src/interpreter/design-operators.md`, "The completeness
+    /// contract"). A level whose values hold no level is skipped: its held keys are complete by
+    /// their own shape, which needs no statement to survive.
+    ///
+    /// Deleted keys are left unstated. Statements beneath a newly stated path stay, as in
+    /// [`Self::state_touched_rows_whole`].
+    pub(crate) fn state_held_complete(&mut self) {
+        let mut level = CurryLevel::OUTERMOST;
+        loop {
+            let node = self.values_at(level);
+            let Tile::DataFunction {
+                domain,
+                codomain,
+                deleted,
+                ..
+            } = node
+            else {
+                return;
+            };
+            // No key here, so none beneath.
+            if domain.len() == 0 || !codomain.holds_a_level() {
+                return;
+            }
+            let descends = codomain.is_data_function();
+            if !node.level_statement().is_true() {
+                let deleted = deleted.clone();
+                let mut complete = self.held_values_complete_at(level);
+                for (key, flag) in complete.iter_mut().enumerate() {
+                    *flag &= !deleted.contains(key);
+                }
+                if complete.iter().any(|&flag| flag) {
+                    let whole = self
+                        .paths_predicate_where(level, Some(&complete))
+                        .minus(&self.completion_at(level));
+                    if !whole.is_false()
+                        && let Tile::DataFunction {
+                            domain_predicate, ..
+                        } = self.values_at_mut(level)
+                    {
+                        *domain_predicate = domain_predicate.union(&whole);
+                    }
+                }
+            }
+            if !descends {
+                return;
+            }
+            level = CurryLevel::new(level.index() + 1);
+        }
+    }
+
     /// Drop the completion a level above already states.
     ///
     /// A merge unions each level's completion, and a statement naming an enclosing path
