@@ -2344,6 +2344,16 @@ pub trait TileProducer: Send + Sync {
             "{} answered an invalid tile: {result:?}",
             self.name()
         );
+        // The completeness contract: an answer states every held path whose value holds a level
+        // and is complete. The operator that completes such a path states it.
+        #[cfg(debug_assertions)]
+        if let Some((level, paths)) = result.unstated_complete_paths() {
+            panic!(
+                "{} answered held paths at {level} whose values are complete without stating \
+                 them: {paths:?} in {result:?}",
+                self.name(),
+            );
+        }
         if let Some(asked) = &asked {
             // A guard that is not a projection is left to a producer that restates projections,
             // which panics on it in `get_impl`; one that is, bounds the answer.
@@ -3041,6 +3051,7 @@ pub(crate) mod test_helpers {
             tile.compact();
             let projection = projection_guard.projection_for(self);
             tile.restrict_to(&projection, self.tiling());
+            tile.state_held_complete();
             tile
         }
 
@@ -3168,6 +3179,7 @@ pub(crate) mod test_helpers {
             tile.compact();
             let projection = projection_guard.projection("ScriptedProducer");
             tile.restrict_to(&projection, self.tiling());
+            tile.state_held_complete();
             tile
         }
 
@@ -3640,7 +3652,9 @@ pub(crate) mod test_helpers {
         }
 
         fn get_impl(&self, _projection_guard: TileGuard) -> Tile {
-            self.tile.clone()
+            let mut tile = self.tile.clone();
+            tile.state_held_complete();
+            tile
         }
 
         fn release_impl(&self, obsolete_guard: TileGuard) {
@@ -3659,7 +3673,9 @@ pub(crate) mod test_helpers {
         }
 
         fn get_impl(&self, _projection_guard: TileGuard) -> Tile {
-            self.tile.clone()
+            let mut tile = self.tile.clone();
+            tile.state_held_complete();
+            tile
         }
 
         fn release_impl(&self, _obsolete_guard: TileGuard) {}
@@ -3707,6 +3723,7 @@ pub(crate) mod test_helpers {
             let mut tile = self.tile.clone();
             tile.remove_guarded(self.obsolete_guard().clone());
             tile.compact();
+            tile.state_held_complete();
             tile
         }
 

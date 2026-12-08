@@ -1284,9 +1284,13 @@ impl MapAggregateState {
                 *domain_predicate = stated.predicate.clone();
             }
         }
-        // The level statements the output copies close no group it held back: a reader takes a
-        // key stated complete as holding every group beneath it, and a group missing there would
-        // read as absent.
+        // States each enclosing key whose value the level beneath states complete
+        // (`Tile::state_held_complete`): a group settles at its own level, and no statement names
+        // the key above it.
+        out.state_held_complete();
+        // The level statements the output copies, and those the lift adds, close no group it
+        // held back: a reader takes a key stated complete as holding every group beneath it, and
+        // a group missing there would read as absent.
         #[cfg(debug_assertions)]
         if let Some(&first) = folding.first() {
             let stated = out.completion_at(CurryLevel::new(first.len() - 1));
@@ -2326,6 +2330,10 @@ mod tests {
         let Tile::Aggregation { terminal, .. } = out.values_at(CurryLevel::new(2)) else {
             panic!("the fold sits beneath two levels, got {out:?}")
         };
+        assert!(
+            out.level_statement().contains(&Value::UInt(0)),
+            "key 0's one group settles, so the answer states key 0: {out:?}"
+        );
         assert_eq!(
             terminal.as_slice(),
             &[true],
