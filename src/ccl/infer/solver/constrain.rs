@@ -4769,12 +4769,6 @@ fn lower_kind_levels(
         other.walk_held(walk);
         subst.walk_held_payloads(walk);
     }
-    // A source can lower along with its receiver. Deliver after their levels settle.
-    for receiver in lowered_kinds {
-        for (source, lower) in receiver.incoming_kind_deliveries(solver) {
-            deliver_kind_bounds(solver, &source, &receiver, lower);
-        }
-    }
 }
 
 /// Extrusion for an *invariant* position — a [`Type::History`] payload.

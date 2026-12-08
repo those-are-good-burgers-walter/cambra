@@ -42,7 +42,7 @@ use crate::ccl::{
 /// A conditional requirement has a stable identity while its operands are inferred. Its
 /// instantiations have separate identities; renamed and rendered views share its proof state.
 #[derive(Debug, Clone)]
-pub struct Requirement(TraitRequirement, Option<Rc<OrderableIfRequiredBy>>);
+pub struct Requirement(Rc<TraitRequirement>, Option<Rc<OrderableIfRequiredBy>>);
 
 /// The proof identity of a conditional requirement, independent of any
 /// operand view. Only a run-owned identity has a solver state slot.
@@ -216,7 +216,7 @@ impl Requirement {
              per term parameter"
         );
         Requirement(
-            TraitRequirement {
+            Rc::new(TraitRequirement {
                 trait_,
                 args: Vec::new(),
                 terms,
@@ -225,7 +225,7 @@ impl Requirement {
                 binders: Vec::new(),
                 output_refinement: None,
                 at: None,
-            },
+            }),
             None,
         )
     }
@@ -281,7 +281,7 @@ impl Requirement {
         assumptions: Vec<Rc<TraitRequirement>>,
     ) -> Requirement {
         Requirement(
-            TraitRequirement {
+            Rc::new(TraitRequirement {
                 trait_: Trait::orderable_if_required_by(),
                 args: Vec::new(),
                 terms: Vec::new(),
@@ -290,7 +290,7 @@ impl Requirement {
                 binders: Vec::new(),
                 output_refinement: None,
                 at: None,
-            },
+            }),
             Some(Rc::new(OrderableIfRequiredBy {
                 identity: Rc::new(OrderingIdentity {
                     id: next_ordering_id(),
@@ -451,7 +451,7 @@ impl Requirement {
         &self,
         f: impl FnMut(&crate::ccl::Type) -> crate::ccl::Type,
     ) -> Self {
-        Self(self.0.map_types(f), self.1.clone())
+        Self(Rc::new(self.0.map_types(f)), self.1.clone())
     }
 
     pub(crate) fn with_ordering(
@@ -4720,10 +4720,15 @@ impl CapabilityVar {
             {
                 return false;
             }
-            pending.extend(state.generators.iter().filter_map(|flow| {
-                (flow.target.uid == var.uid && flow.filter.of_causes != Some(false))
-                    .then(|| Rc::clone(&flow.source))
-            }));
+            pending.extend(
+                state
+                    .generators
+                    .iter()
+                    .filter(|flow| {
+                        flow.target.uid == var.uid && flow.filter.of_causes != Some(false)
+                    })
+                    .map(|flow| Rc::clone(&flow.source)),
+            );
         }
         true
     }
@@ -4895,18 +4900,16 @@ impl CapabilityVar {
         let first = uppers.is_empty();
         if let Some(allowed) = upper.allowed.provided_var()
             && allowed.uid != self.uid
-        {
-            if !allowed
+            && !allowed
                 .state(solver)
                 .upper_dependents
                 .iter()
                 .any(|v| v.uid == self.uid)
-            {
-                allowed
-                    .state_mut(solver)
-                    .upper_dependents
-                    .push(Rc::clone(self));
-            }
+        {
+            allowed
+                .state_mut(solver)
+                .upper_dependents
+                .push(Rc::clone(self));
         }
         if first {
             solver.capability_run_mut().bounded.push(Rc::clone(self));
@@ -6573,7 +6576,7 @@ impl HoldsSolverState for Requirement {
         }
     }
     fn rewrite_held(&mut self, m: &mut dyn crate::ccl::infer::solver::held::HeldRewriter) -> bool {
-        let mut changed = self.0.rewrite_held(m);
+        let mut changed = Rc::make_mut(&mut self.0).rewrite_held(m);
         if self.1.is_some() {
             if let Some(replaced) = m.ordering(self) {
                 *self = replaced;
@@ -7429,7 +7432,7 @@ mod tests {
         let solver = &mut Solver::new();
         let v = InferVar::fresh(solver, 1);
         let r = Requirement(
-            TraitRequirement {
+            Rc::new(TraitRequirement {
                 trait_: Trait::method("test"),
                 args: vec![Type::Infer(Rc::clone(&v))],
                 terms: Vec::new(),
@@ -7438,7 +7441,7 @@ mod tests {
                 binders: Vec::new(),
                 output_refinement: None,
                 at: None,
-            },
+            }),
             None,
         );
         let ty = Type::Fun {
@@ -7549,7 +7552,7 @@ mod tests {
         let solver = &mut Solver::new();
         let r = run_ordering(solver);
         let order = r.ordering().unwrap();
-        let assumed = Rc::new(Requirement::transaction().0);
+        let assumed = Requirement::transaction().0;
         order.assume_more(solver, [Rc::clone(&assumed)]);
         let closed = r.closed(solver, order.positions.clone(), Capabilities::none(), true);
 

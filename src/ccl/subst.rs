@@ -8260,7 +8260,7 @@ mod tests {
         let (unresolved, _, _, _) = respelling_kinds(solver);
         let plain = FunKindVar::fresh(solver, 0, &crate::ccl::infer_var::Telescope::empty());
         plain.record(solver, FunKind::Data(None), true);
-        let mut frame = Subst::rename(&Name::fresh("from"), &Name::fresh("to"));
+        let mut frame = Subst::rename(Name::fresh("from"), Name::fresh("to"));
         let term = HeldTerm::new(var("collection"));
         frame.elims.push(Elim::Kind(Rc::clone(&plain), term));
         frame.elims.push(Elim::Onto(Rc::clone(&unresolved)));

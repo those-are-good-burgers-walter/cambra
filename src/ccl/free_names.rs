@@ -63,11 +63,13 @@ pub(crate) const VALUE_READS: Reads = Reads {
     capabilities: false,
 };
 
+type CachedHeldNames = (Rc<HeldTerm>, Rc<BTreeSet<Name>>);
+
 /// The free names of held terms, relative to the terms themselves. An entry owns its source
 /// so the address key remains valid across type slots and roots of a walk.
 #[derive(Default)]
 pub(super) struct HeldNames {
-    terms: HashMap<(PredicateId, Reads), (Rc<HeldTerm>, Rc<BTreeSet<Name>>)>,
+    terms: HashMap<(PredicateId, Reads), CachedHeldNames>,
 }
 
 impl HeldNames {
@@ -442,11 +444,9 @@ impl<'m> Walk<'m> {
                 }
                 self.ty(domain);
                 self.under(binder.names(), |w| {
-                    if w.reads.capabilities {
-                        if let Some(set) = capabilities.stated_set() {
-                            for name in set.names() {
-                                w.read(name);
-                            }
+                    if w.reads.capabilities && let Some(set) = capabilities.stated_set() {
+                        for name in set.names() {
+                            w.read(name);
                         }
                     }
                     w.ty(codomain);

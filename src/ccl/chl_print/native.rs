@@ -292,7 +292,7 @@ impl Printer<'_, '_> {
                 let domains = comma(k.family_domains().unwrap().iter().map(|d| self.ty(d)));
                 let values = k.family_bound().map_or_else(
                     || "Type".to_string(),
-                    |t| format!("SubtypesOf({})", self.ty(&t)),
+                    |t| format!("SubtypesOf({})", self.ty(t)),
                 );
                 format!("({domains}) => {values}")
             }

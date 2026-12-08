@@ -2281,8 +2281,7 @@ impl InferCtx {
             clauses,
             &fixed,
             declared.as_ref(),
-            open_requires,
-            open_causes,
+            (open_requires, open_causes),
             blame,
         );
     }
@@ -2326,10 +2325,10 @@ impl InferCtx {
         clauses: &CapabilitySet,
         fixed: &CapabilitySet,
         declared: Option<&Rc<CapabilityVar>>,
-        open_requires: bool,
-        open_causes: bool,
+        open_directions: (bool, bool),
         blame: Blame,
     ) {
+        let (open_requires, open_causes) = open_directions;
         let dynamic = |causes| clauses.params.iter().any(|p| p.of_causes == causes);
         let mut checks = Vec::new();
         for (causes, open) in [(false, open_requires), (true, open_causes)] {
@@ -2485,8 +2484,7 @@ impl InferCtx {
             clauses,
             &fixed,
             Some(&declared),
-            open_requires,
-            open_causes,
+            (open_requires, open_causes),
             blame,
         );
         self.link_declared_parameters(&declared, clauses);

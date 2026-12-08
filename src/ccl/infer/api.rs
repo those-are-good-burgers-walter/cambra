@@ -2664,7 +2664,7 @@ pub fn check_module(
         if let Some(clause) = clause {
             callable.insert(name.clone(), clause);
         }
-        contracts.insert(name, Contract::Scheme(scheme));
+        contracts.insert(name, Contract::Scheme(Box::new(scheme)));
     }
     // A monomorphic binding's type is the one its uses settled.
     for statement in expr.chain_statements() {
@@ -2753,7 +2753,7 @@ pub struct ModuleCheckResult {
 #[derive(Debug, Clone)]
 pub enum Contract {
     /// A generalized member's scheme.
-    Scheme(InferredPoly),
+    Scheme(Box<InferredPoly>),
     /// Another member's type.
     Type(Type),
 }
@@ -2782,9 +2782,9 @@ impl Contract {
                 let Type::Poly(poly) = ty else {
                     unreachable!("mapping transactional state preserves the scheme")
                 };
-                Contract::Scheme(InferredPoly {
+                Contract::Scheme(Box::new(InferredPoly {
                     poly: Rc::unwrap_or_clone(poly),
-                })
+                }))
                 .written(home)
             }
             Contract::Type(ty) => {

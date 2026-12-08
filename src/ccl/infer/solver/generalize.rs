@@ -5441,7 +5441,7 @@ mod tests {
                 at: None,
             },
         );
-        let result = a[1].resolved(solver);
+        let result: Vec<_> = a[1].resolved(solver).iter().cloned().collect();
         assert!(
             result
                 .iter()
@@ -5508,7 +5508,7 @@ mod tests {
         ] {
             vars[0].record(solver, LocatedCapability { item, at: Some(at) });
         }
-        let resolved = vars[1].resolved(solver);
+        let resolved: Vec<_> = vars[1].resolved(solver).iter().cloned().collect();
         assert_eq!(resolved.len(), if place_in_scope { 2 } else { 1 });
         assert!(resolved.iter().all(|entry| entry.at == call.or(Some(at))));
     }
@@ -5816,10 +5816,10 @@ mod tests {
                 at: None,
             },
         );
-        let remaining = actual[1].resolved(solver);
+        let remaining: Vec<_> = actual[1].resolved(solver).iter().cloned().collect();
         assert_eq!(remaining.len(), 1);
         assert!(
-            matches!(&remaining.iter().next().unwrap().item,Capability::Causes(Effect::Raise(r)) if r.ty==Type::Base(BaseType::String))
+            matches!(&remaining.first().unwrap().item,Capability::Causes(Effect::Raise(r)) if r.ty==Type::Base(BaseType::String))
         );
     }
 
@@ -5877,13 +5877,12 @@ mod tests {
             let actual = cap_variables(&instance.ty);
             let views: Vec<_> = actual
                 .iter()
-                .map(|v| {
-                    let own = v.own(solver);
-                    let Capability::Requires(r) = &own.iter().next().unwrap().item else {
-                        panic!("ordering requirement");
-                    };
-                    Rc::clone(r.ordering().unwrap())
-                })
+                .map(
+                    |v| match &v.own(solver).iter().next().expect("one requirement").item {
+                        Capability::Requires(r) => Rc::clone(r.ordering().unwrap()),
+                        _ => panic!("ordering requirement"),
+                    },
+                )
                 .collect();
             assert_eq!(views[0].id, views[1].id);
             assert_eq!(views[0].positions, Type::UIntRange(3));
@@ -6264,7 +6263,7 @@ mod tests {
             assert_eq!(
                 super::super::kind_range::fold(
                     solver,
-                    &consumer,
+                    consumer,
                     0,
                     &Subst::id(),
                     |_, range, _| range.clone(),
@@ -6336,7 +6335,7 @@ mod tests {
         assert_eq!(
             super::super::kind_range::fold(
                 solver,
-                &consumer,
+                consumer,
                 0,
                 &Subst::id(),
                 |_, range, _| range.clone(),

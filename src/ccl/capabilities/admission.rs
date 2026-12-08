@@ -33,10 +33,8 @@ fn finite_items(
                     targets.push(r.ty);
                 }
             }
-            Capability::Every(_) | Capability::Param(_) => {
-                if item.may_include(solver, &raise) {
-                    return None;
-                }
+            Capability::Every(_) | Capability::Param(_) if item.may_include(solver, &raise) => {
+                return None;
             }
             _ => {}
         }

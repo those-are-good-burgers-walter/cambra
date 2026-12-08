@@ -14,11 +14,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::traits::TraitObligation;
+#[cfg(debug_assertions)]
+use crate::ccl::InferVarId;
+#[cfg(any(debug_assertions, test))]
+use crate::ccl::capabilities::CapabilityVarId;
 #[cfg(test)]
 use crate::ccl::capabilities::Repr;
 use crate::ccl::capabilities::{
     Capabilities, Capability, CapabilityFlow, CapabilityPremise, CapabilityScheme, CapabilityVar,
-    CapabilityVarId, ExceptionInstance, Filter, OrderingIdentity, Raised, Requirement,
+    ExceptionInstance, Filter, OrderingIdentity, Raised, Requirement,
 };
 use crate::ccl::infer_var::Telescope;
 use crate::ccl::provenance::NodeId;
@@ -28,7 +32,7 @@ use crate::ccl::ty::{
     FunctionKindBound, FunctionKindScheme, PolyType, SubtypeRequirement, TraitRequirement,
     TypeParameterBinding,
 };
-use crate::ccl::{Bound, Duplicate, InferVar, InferVarId, Level, Type, TypedExpr};
+use crate::ccl::{Bound, Duplicate, InferVar, Level, Type, TypedExpr};
 
 /// One specialization's source-node correspondence, shared with emission of its body.
 #[derive(Clone)]

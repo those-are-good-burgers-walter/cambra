@@ -444,7 +444,7 @@ mod tests {
             parameter.record(solver, LocatedCapability { item, at: None });
         }
         super::super::exceptions_settled(solver);
-        let actual = output.resolved(solver);
+        let actual: Vec<_> = output.resolved(solver).iter().cloned().collect();
         assert!(actual.iter().any(|c| c.item == escaping));
         assert!(!actual.iter().any(|c| c.item == caught));
     }
