@@ -83,23 +83,28 @@ representation is specified in
 agreement. Rule examples are checked by `#guard` declarations.
 
 The relation is read in a theory of the refinement predicates
-([`Theory.lean`](CclFormal/Theory.lean)). A theory has points: a value for the refined element and
-for every free name a predicate reads. At each point an atomic predicate is true or false, and `and`
-and `or` read as connectives ([`Formula.lean`](CclFormal/Formula.lean)). A refinement demand holds
-where the lhs refinements entail the rhs ones at every point of the lhs base (`Theory.Entails`),
-the question `constrain_refined` asks the solver (`smt_sub_guarded`) where the deficit leaves a
-demand unsupplied. The checker takes an `ask` that answers it, and decides `Subtyping T` for every
-`ask` that decides `T` (`subtypeCheck_iff_subtyping`).
+([`Theory.lean`](CclFormal/Theory.lean)). A theory reads a value through its paths, the tuple
+positions and record fields reached from the root. A point gives a value at every path and to every
+free name a predicate reads. At each point an atomic predicate is true or false, and `and` and `or`
+read as connectives ([`Formula.lean`](CclFormal/Formula.lean)). A point is in a type where the value
+at each leaf's path belongs to the leaf (`Theory.inBase`). `Subtyping T x y` holds where `x` is
+structurally below `y` (`StructurallyBelow`) and every point in `x` that satisfies `x`'s lifted
+refinements is in `y` and satisfies `y`'s (`Theory.Within`).
 
-At a point holding an `Int`, the atoms comparing the element with an integer literal read the
-point's integer (`atom_boundAt`): `lt` is `__elem < 𝑛` and `ge` is `__elem >= 𝑛`, the two
-comparisons a widened range's bound uses. So at `Int` and at a range, every theory entails what
-holds under every reading of those atoms at an integer (`Theory.Entails.of_bound`), and at every
-base it entails what holds propositionally. The free theory (`Theory.free`) fixes nothing else and
-entails nothing more. `freeAsk` decides it: by `boundEntails` at `Int` and at a range, where a range
-contributes its own bound and `0..0` therefore entails everything, and by `propEntails` elsewhere. A
-derivation in the free theory is one in every theory (`Subtyping.of_free`), so a result proved with
-`freeAsk` holds in every theory.
+The checker asks one question per frame (`withinCheck`): whether `x`'s lifted refinements entail,
+at every point in `x` (`Theory.Entails`), what the deficit leaves of `y`'s lifted refinements and
+range demands. `constrain_refined` asks the solver the same question at a product's root
+(`smt_sub`); at a leaf it asks `smt_sub_guarded`, or `smt_sub_at` where the rhs is a narrower
+range. The checker takes an `ask` that answers it, and decides `Subtyping T` for every `ask` that
+decides `T` (`subtypeCheck_iff_subtyping`).
+
+At a path whose value is an `Int`, the atoms comparing the value there with an integer literal read
+the point's integer at the path (`atom_boundAt`): `lt` is `< 𝑛` and `ge` is `>= 𝑛`, the two
+comparisons a widened range's bound uses. The free theory (`Theory.free`) fixes nothing else and
+entails least. `freeAsk` decides it by `pathBoundEntails`, under every reading of those atoms at an
+integer at each path holding an `Int` or a range. Each range leaf contributes its own bound
+(`Ty.leafBounds`), so a `0..0` leaf entails everything. A derivation in the free theory is one in
+every theory (`Subtyping.of_free`), so a result proved with `freeAsk` holds in every theory.
 
 A tuple's width is part of its type
 ([Tuple width](../src/ccl/design/type-inference.md#tuple-width)). The `tuple` rule relates two
@@ -107,15 +112,15 @@ closed tuples of equal width, `tupleOpen` a closed tuple below an open one listi
 positions, and `openTuple` two open tuples the same way. No rule puts an open tuple below a closed
 one.
 
-A range is below every range that includes it (`uintRange`) and below `Int` (`uintRangeInt`),
-mirroring `constrain_go`'s `(UIntRange(a), UIntRange(b)) if a <= b` and `(UIntRange(_), Base(Int))`
-arms. A data domain stays invariant because the function edge relates two data domains in both
-directions. A refined `Int` or wider range is below a range where its refinements put every value
-of its base in the range and entail the range's own refinements (`refinedRange`,
-`Theory.EntailsAt`), the question the Rust asks with `smt_sub_at`. The free theory proves no such
-edge: under an assignment satisfying any held set, some element of the lhs base escapes the range.
-`absorbUIntRanges` mirrors coalesce's `absorb_uint_ranges`: where `Int` and ranges meet at a
-position, a join keeps the greatest and a meet the least.
+Any two leaves of the `Int` chain, `Int` and the ranges `0..𝑛`, are structurally related (`chain`),
+and the semantic part reads the ranges. Where the lhs leaf at a path is wider than the rhs range
+`0..𝑛` there, the rhs demands the range's bound read at the path (`rangeDemandsAt`). A range is
+therefore below every range that includes it and below `Int`, mirroring `constrain_go`'s
+`(UIntRange(a), UIntRange(b)) if a <= b` and `(UIntRange(_), Base(Int))` arms. A refined `Int` or
+wider range is below a range where its refinements put every value in the range, the question the
+Rust asks with `smt_sub_at`. A data domain stays invariant because the function edge relates two
+data domains in both directions. `absorbUIntRanges` mirrors coalesce's `absorb_uint_ranges`: where
+`Int` and ranges meet at a position, a join keeps the greatest and a meet the least.
 
 The relation differs from the Rust implementation in three recorded ways: it has no trivial-equality
 shortcut, compares closed function codomains without binder correspondence, and has no
@@ -137,16 +142,19 @@ can use the refined element but not free names, enclosing Pi binders, predicate-
 embedded casts. `HasTy` enforces this restriction where a typing rule selects a type.
 
 `HasTy` is read in a theory, and subsumes along that theory's `Subtyping`.
-[`WellTypedTermsAreSafe.lean`](CclFormal/WellTypedTermsAreSafe.lean) proves, in every theory:
+[`WellTypedTermsAreSafe.lean`](CclFormal/WellTypedTermsAreSafe.lean) proves `progress` in every
+theory, and `preservation` and `refinement_soundness` in every theory with a reading of the values
+(`Theory.ValueReading`): a point for each value, which holds an atom exactly where the atom
+evaluates to `true` on the value.
 
 - `progress`: a closed well-typed term is a value, takes a step, or is filter-blocked.
-- `preservation`: a step preserves typing when the context's types are in the term fragment.
+- `preservation`: a step preserves typing when the context's types are in the term fragment. A
+  projection needs the reading: `Subtyping` relates two tuple types by their whole lifted
+  descriptions, so a component's type follows from what the tuple's point satisfies.
 - `refinement_soundness`: if a closed refined term evaluates to a value, its predicates hold on
-  that value. This does not assert that evaluation terminates or that a filter never blocks. It
-  needs a reading of the values in the theory (`Theory.ValueReading`): a point for each value, which
-  holds an atom exactly where the atom evaluates to `true` on the value. A theory without one may
-  entail what no value satisfies; one with no points entails every refinement. The free theory has
-  a reading. Evaluation reads `and` and `or` as Kleene's connectives, so it agrees with the
+  that value. This does not assert that evaluation terminates or that a filter never blocks. A
+  theory without a reading may entail what no value satisfies; one with no points entails every
+  refinement. The free theory has a reading. Evaluation reads `and` and `or` as Kleene's connectives, so it agrees with the
   propositional reading wherever it decides a predicate (`Predicate.holds_eval`).
 
 Composition, record terms, wildcard case arms and dependent term refinements remain outside this
@@ -341,19 +349,44 @@ with the free theory's answers, and `merge_is_a_bound_in` states the same bound 
 
 `merge_is_least_type` in `MaterializedMergeIsTheLeastBound.lean` has different hypotheses:
 concrete operands, a well-formed candidate type `u`, successful materialization of both operands
-and the merge, and the two subtype bounds involving `u`. It does not require `DataAgree`
-or a concrete merged position. It proves that `u` also bounds the materialized result.
-That conditional leastness statement alone does not assert that the result bounds its operands.
+and the merge, and the two subtype bounds involving `u`. Two more are semantic: `u`'s refinements
+read only its own paths, at its root and at every frame (`OwnReads`), and the merge is exact at its
+root and at every frame it reaches (`MergeExact`). It does not require `DataAgree` or a concrete
+merged position. It proves that `u` also bounds the materialized result. That conditional
+leastness statement alone does not assert that the result bounds its operands.
 
-`merge_is_least_type` holds in every theory, with no hypothesis on the operands. A positive merge
-keeps the wider of two leaves (`absorbUIntRanges`) and joins the refinement sets over it, a narrower
-range's set under the range's bound. `{Int | 𝑝}` and `{0..3 | 𝑞}` merge to
+The theorem holds in every theory. At a negative merge, exactness is `MeetExact`: every value of
+both operands is a value of the meet. At a positive merge it is `JoinCovers`: every value of the
+join reads, at the join's paths, as a value of an operand. `MergeIsExact.lean` proves the negative
+half for every merge of well-formed operands (`meetAt`). The positive half holds at atoms and at
+the refinement slots of variants and functions for every merge (`joinCovers_root`).
+
+A positive merge keeps the wider of two leaves (`absorbUIntRanges`) and joins the refinement sets
+over it, a narrower range's set under the range's bound. `{Int | 𝑝}` and `{0..3 | 𝑞}` merge to
 `{Int | 𝑝 ∨ (𝑞 ∧ 0 ≤ __elem ∧ __elem < 3)}`. At a point holding an `Int` where the bound holds, the
-theory's comparisons put the point in the range (`Theory.below_of_rangeBound`). So every point of
-the join is a point of one operand's type, and a bound above both operands is above the join
-(`bounds_atoms`). Joined without the bound, `{0..0 | 𝑝}` and `{0..5 | 𝑞}` would merge to
-`{0..5 | 𝑝 ∨ 𝑞}`, which is not below `{0..5 | 𝑞}` although both operands are; a `#guard` checks
-that the widened merge is.
+theory's comparisons put the point in the range (`Theory.allHold_rangeBound_iff`). So every point
+of the join is a point of one operand's type (`joinAt_atoms`). Joined without the bound,
+`{0..0 | 𝑝}` and `{0..5 | 𝑞}` would merge to `{0..5 | 𝑝 ∨ 𝑞}`, which is not below `{0..5 | 𝑞}`
+although both operands are; a `#guard` checks that the widened merge is.
+
+A positive product merge keeps the fields both operands carry and each side's rows restricted to
+them. A value of the join that satisfies one side's restricted rows is a value of that side once
+the fields the join drops hold values the side allows (`Extends`). A theory need not offer such
+values ([Dropping a field drops what reads it](../docs/chl-spec.md#dropping-a-field-drops-what-reads-it)).
+Three corollaries state leastness under a hypothesis at each positive product merge the merge
+reaches:
+
+| Theorem | Hypothesis at each positive product merge |
+|---|---|
+| `merge_is_least_type_of_extends` | Each side extends from the join (`Extends`). |
+| `merge_is_least_type_of_keeps` | Each side's rows are faithful, and the join keeps every path of each side. |
+| `merge_is_least_type_of_local` | The theory is local (`Theory.Local`). Each side's rows are faithful, no conjunct of a row reads both a kept and a dropped path, and each row's dropped conjuncts are satisfiable (`SideLocal`). |
+
+A side's rows are faithful (`RowsFaithful`) where a point of the side's primitive kinds that
+satisfies them is a value of the side. `rowsFaithfulCheck` decides a sufficient condition in every
+theory. A theory is local where, for any two points that read every atom reading no path alike,
+some point reads the kept paths as the first and the other paths as the second. The free theory is
+local (`free_local`).
 
 The induction `bounds_merge` varies the bound's side independently of merge polarity:
 
@@ -427,10 +460,12 @@ This is reachability evidence from that corpus, not a standing assertion or a pr
 over every `Ty`. Its passing sample is not a general bound-existence theorem or a proof that
 every Rust-produced compact value meets the required hypotheses.
 
-`coalesce_wellFormed` proves well-formedness of a successfully materialized well-formed position.
-`pool_wellFormed` applies it to the candidate pool, and `leastness_failures_eq_nil` derives the
-sample's leastness result from `merge_is_least_type` rather than reevaluating a Boolean sample.
-These proofs remain statements about the modeled fragment.
+`coalesce_wellFormed` proves well-formedness of a successfully materialized well-formed position,
+and `pool_wellFormed` applies it to the candidate pool. The sample's leastness line is a `#guard`
+in `MaterializedMergeIsTheLeastBound.lean`, not a theorem. The leastness corollaries' hypotheses
+quantify over every frame a merge reaches and over the theory's points, and the model has no
+procedure that decides them for a given pair. These proofs remain statements about the modeled
+fragment.
 
 ## The differential oracles
 
