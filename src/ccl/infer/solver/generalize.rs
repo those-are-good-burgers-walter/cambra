@@ -1712,12 +1712,7 @@ fn moves_between_witness_scopes(
     use crate::ccl::infer_var::WitnessScope;
 
     let (source, target) = (from.witness_scopes(solver), to.witness_scopes(solver));
-    let can_bind = |scope: &&WitnessScope| match scope {
-        WitnessScope::Kind(kind) => {
-            !matches!(kind.resolved_in(solver), KindPin::Plain | KindPin::Compute)
-        }
-        WitnessScope::Binders(binders) => !binders.is_empty(),
-    };
+    let can_bind = |scope: &&WitnessScope| !scope.is_empty_in(solver);
     if subst.is_term_substitution() {
         return source == target
             || source
@@ -2739,17 +2734,8 @@ fn projected_type_aliases(
                             [WitnessScope::Kind(source)] => frame.kind_elimination_term(source),
                             _ => None,
                         };
-                        term.is_some_and(|term| free_witnesses(term).is_empty())
-                            && scopes.iter().all(|scope| match scope {
-                                WitnessScope::Kind(k) => {
-                                    k.is_quantified()
-                                        && matches!(
-                                            k.quantified_pin(),
-                                            KindPin::Plain | KindPin::Compute
-                                        )
-                                }
-                                WitnessScope::Binders(binders) => binders.is_empty(),
-                            })
+                        scopes.is_empty()
+                            && term.is_some_and(|term| free_witnesses(term).is_empty())
                     }
                 });
                 if let Some(&(_, anchor, _, _)) = anchor {
@@ -3756,7 +3742,12 @@ impl Project<'_> {
             upper: Vec::new(),
         });
         let function_kind = self.kind(variable.fun_kind());
-        let scopes = variable.witness_scopes(self.solver).to_vec();
+        let scopes: Vec<_> = variable
+            .witness_scopes(self.solver)
+            .iter()
+            .filter(|scope| !scope.is_empty_in(self.solver))
+            .cloned()
+            .collect();
         let witness_scopes = scopes
             .into_iter()
             .map(|s| {
@@ -7045,6 +7036,42 @@ mod tests {
         assert_eq!(a.resolved_in(solver), KindPin::Plain);
         assert_eq!(b.resolved_in(solver), KindPin::Data);
         assert_eq!(original.fun_kind().resolved_in(solver), KindPin::Data);
+    }
+
+    #[rstest::rstest]
+    #[case::plain(crate::ccl::FunKind::Data(None), false)]
+    #[case::compute(crate::ccl::FunKind::Compute, false)]
+    #[case::copied_witnesses(crate::ccl::FunKind::Data(None), true)]
+    fn a_kind_that_cannot_bind_witnesses_needs_no_scope(
+        #[case] concrete: crate::ccl::FunKind,
+        #[case] copied_names: bool,
+    ) {
+        use crate::ccl::infer_var::WitnessScope;
+
+        let solver = &mut Solver::new();
+        let scope = Telescope::empty();
+        let kind = FunKindVar::fresh(solver, 1, &scope);
+        kind.record(solver, concrete, true);
+        if copied_names {
+            let source = FunKindVar::fresh(solver, 1, &scope);
+            source.binder_id_at(solver, 0);
+            kind.copied_from(solver, &source);
+        }
+        let witness_scope = WitnessScope::Kind(kind.clone());
+        assert_eq!(witness_scope.is_empty_in(solver), !copied_names);
+
+        let var = InferVar::fresh(solver, 1);
+        var.place_under(solver, witness_scope);
+        let scheme = PolyScheme::poly(0, Type::Infer(var)).generalize(solver);
+        assert_eq!(
+            scheme
+                .polymorphic
+                .function_kinds
+                .bindings
+                .iter()
+                .any(|binding| !binding.witness_scopes.is_empty()),
+            copied_names
+        );
     }
 
     #[test]

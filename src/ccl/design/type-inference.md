@@ -1534,7 +1534,9 @@ including proofs in their refinements, before it assigns premise indices. If bot
 local binders to refinement element indices, the premise can quantify those binders in their
 lexical scope when the rename is invertible and capture-free. An unconditional subtype premise
 connects two types under their endpoint substitutions. A witness respelling uses a kind proxy's
-binder owner when the two share their witness positions and arity. A kind with zero binders needs no respelling. The basis composes
+binder owner when the two share their witness positions and arity. A kind with zero binders needs
+no respelling. Generalization drops a witness scope only if it cannot bind any names, including
+names shared by a copy or a proxy. The basis composes
 premises at equal endpoints in the same typed telescope. A premise with no index binders uses the
 ambient telescope, including when it carries endpoint substitutions. The basis keeps a cycle
 through each strongly connected component and the transitive reduction of the component graph.
