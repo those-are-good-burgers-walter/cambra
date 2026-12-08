@@ -911,7 +911,7 @@ fn a_filter_keeps_the_surviving_positions_of_each_box() {
             out = test_sink()
             out << ([x for x in a if x > 1], [x for x in b if x > 1])
         "},
-        "[() -> (_0: [9], _1: [1 -> 9])]",
+        "[(): (_0: [9], _1: [1: 9])]",
     );
 }
 
@@ -926,7 +926,7 @@ fn an_inferred_filter_keeps_each_calls_keys_and_checks_its_predicate() {
             out = test_sink()
             out << (select(a), select(b))
         "},
-        "[() -> (_0: [9], _1: [1 -> 9])]",
+        "[(): (_0: [9], _1: [1: 9])]",
     );
 }
 
