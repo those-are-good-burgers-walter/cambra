@@ -472,11 +472,7 @@ fn emit_node_inner(
 
         TypedExprNode::Begin { body, .. } => emit_begin(body, ctx)?,
 
-        // The feed/define target lookup is Emit-specific (Check maintains no
-        // scope): resolve the feed place's type from the environment exactly
-        // as a `Var` use would. Instantiation is a no-op for the common
-        // monomorphic defer binding; for a feed-typed lambda param it
-        // returns the param type verbatim.
+        // The feed/define target names the place at its binding.
         TypedExprNode::Feed {
             name_occurrence: _,
             name,
@@ -484,7 +480,7 @@ fn emit_node_inner(
             row,
             site: _,
         } => {
-            let target_ty = ctx.instantiate_binding(name)?;
+            let target_ty = ctx.place_binding_type(name)?;
             ctx.record_capability(Capability::Causes(Effect::Append(name.clone())));
             let ty =
                 emit_feed(name, &target_ty, value, row, &feed_role(name), ctx).map_err(|e| {
@@ -501,7 +497,7 @@ fn emit_node_inner(
             name,
             value,
         } => {
-            let target_ty = ctx.instantiate_binding(name)?;
+            let target_ty = ctx.place_binding_type(name)?;
             let label = match name.source_spelling() {
                 Some(name) => format!("a definition of `{name}`"),
                 None => "this definition".to_string(),
@@ -547,18 +543,14 @@ fn emit_node_inner(
             body,
         } => emit_for(node_id, position, target, iter, body, ctx)?,
 
-        // The write target's lookup is Emit-specific, like `Feed`'s: the
-        // written value must flow into the mutable variable's binding type.
-        // Instantiation is a no-op for the monomorphic accumulator bindings
-        // lowering produces (a polymorphic init would under-constrain the
-        // write and surface as `UnresolvedInfer`).
+        // The written value flows into the mutable variable's shared binding type.
         TypedExprNode::MutWrite {
             name_occurrence: _,
             name,
             key,
             value,
         } => {
-            let var_ty = ctx.instantiate_binding(name)?;
+            let var_ty = ctx.place_binding_type(name)?;
             ctx.record_capability(Capability::Causes(Effect::Write(name.clone())));
             ctx.record_transactional_access(name);
             // The written value flows into the mutable variable's *value* type, not
@@ -2520,10 +2512,6 @@ fn feed_channel(
     label: &str,
     ctx: &mut InferCtx,
 ) -> Result<Type, LocatedInferError> {
-    if let Some(contract) = ctx.feed_contract(target) {
-        ctx.require_sub(target_ty, &contract, &|| format!("the target of {label}"))?;
-        return Ok(contract.read_view().into_owned());
-    }
     if target_ty.as_feed().is_some() {
         return Ok(target_ty.read_view().into_owned());
     }

@@ -2833,14 +2833,12 @@ impl InferCtx {
         (entry, exit)
     }
 
-    /// The type a use of `name` has: its binding's scheme instantiated at the
-    /// current level. A name no scope binds is an `UnboundVariable` error raised at
-    /// the current node. A use of a [poisoned](LetScheme::Poisoned) binding counts
-    /// toward [`Typing::poisoned_reads`].
-    pub(super) fn instantiate_binding(&mut self, name: &Name) -> Result<Type, LocatedInferError> {
+    /// The type at the binding a feed, definition, or write names. Place operations check
+    /// the shared binding itself, including when a non-place is named as the target.
+    pub(super) fn place_binding_type(&mut self, name: &Name) -> Result<Type, LocatedInferError> {
         self.note_use(name);
         match self.scopes.lookup(name) {
-            Some(binding) => Ok(binding.scheme.instantiate(&mut self.solver, self.level)),
+            Some(binding) => Ok(binding.scheme.polymorphic.body.clone()),
             None => Err(self.raise(InferError::UnboundVariable(name.to_string()))),
         }
     }
@@ -3870,13 +3868,6 @@ impl InferCtx {
         self.scopes.pop_scope();
         self.scope_exits.get_mut(name).and_then(Vec::pop);
         r
-    }
-
-    /// The inferred contract at a place's storage binding, when that binding is known.
-    pub(super) fn feed_contract(&mut self, target: &Name) -> Option<Type> {
-        let binding = self.scopes.lookup(target)?;
-        binding.scheme.polymorphic.body.as_feed()?;
-        Some(binding.scheme.instantiate(&mut self.solver, self.level))
     }
 
     /// A place received through a joined binder contributes to its incoming contract,
