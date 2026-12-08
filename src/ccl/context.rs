@@ -4658,7 +4658,17 @@ mod tests {
         }));
         assert_eq!(contracts.len(), 5, "{contracts:?}");
         assert_eq!(contracts["dependent"].written(&[]), "Int => String");
-        assert_eq!(contracts["generic"].written(&[]), "forall (A) A => A");
+        let Contract::Scheme(generic) = &contracts["generic"] else {
+            panic!("the identity function has a polymorphic contract");
+        };
+        let [parameter] = generic.poly.params.as_slice() else {
+            panic!("the identity function has one type parameter");
+        };
+        let name = &parameter.param.spelling;
+        assert_eq!(
+            contracts["generic"].written(&[]),
+            format!("forall ({name}) {name} => {name}")
+        );
         assert_eq!(contracts["healthy"].written(&[]), "Int => Int");
         assert_eq!(contracts["known"].written(&[]), "Int");
         assert_eq!(contracts["declared"].written(&[]), "Int => String");

@@ -2823,7 +2823,9 @@ impl InferCtx {
                 name,
                 scheme.polymorphic.function_kinds.bounds.len(),
             );
-            if definition.is_some() && self.reported.contains(name) {
+            // A recovered body can still establish its written signature. The module
+            // interface filters declarations that recovery left incomplete.
+            if self.reported.contains(name) {
                 self.schemes_noted.push(super::NotedScheme {
                     name: name.clone(),
                     scheme: super::solver::display::scheme_for_display(&scheme),
